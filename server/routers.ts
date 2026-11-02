@@ -4,6 +4,8 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import { billingRouter } from "./billing";
 import { studioRouter } from "./studio";
+import { ideationRouter } from "./ideation";
+import { renderingRouter } from "./rendering";
 
 export const appRouter = router({
   system: systemRouter,
@@ -17,6 +19,8 @@ export const appRouter = router({
   }),
   billing: billingRouter,
   studio: studioRouter,
+  ideation: ideationRouter,
+  rendering: renderingRouter,
 });
 
 export type AppRouter = typeof appRouter;

@@ -1,14 +1,18 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowDown, ArrowLeft, ArrowUp, AudioLines, Check, CheckCircle2, ChevronDown, ChevronRight,
+  ArrowDown, ArrowLeft, ArrowUp, AudioLines, Captions, Check, CheckCircle2, ChevronDown, ChevronRight,
   CircleHelp, Clapperboard, Clock3, CreditCard, Film, History, LockKeyhole, LogOut, Menu,
-  Music2, Plus, ShieldCheck, Sparkles, Wand2, X,
+  Lightbulb, Music2, Plus, ShieldCheck, Sparkles, Wand2, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { startLogin } from "@/const";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { CREDIT_PACKS, FREE_TRIAL, PLANS, VISUAL_STYLES, type CreditPackKey, type PlanKey } from "@shared/billing";
+import { rebalanceShotDurations } from "@shared/editing";
+import IdeaLab, { type IdeaLabIdea } from "@/components/IdeaLab";
+import { RenderPanel } from "@/components/RenderPanel";
+import { estimateNarrationDurationSeconds, MUSIC_STYLES, NARRATION_VOICES } from "@shared/billing";
 
 const thumbnails = {
   "3d-toon": "/manus-storage/async-images/XLjRxJad2m4GnHeUeYRTZz/image-1.webp",
@@ -27,7 +31,14 @@ const projectExamples = [
   { title: "Little rain, big day", style: "Claymation", duration: "00:22", status: "Sample", image: thumbnails.claymation, tone: "yellow" },
 ];
 
-type View = "studio" | "editor" | "plans" | "billing";
+type View = "studio" | "editor" | "ideas" | "plans" | "billing";
+
+type EditorSettingsDraft = {
+  transitionStyle: "cut" | "crossfade";
+  captionsEnabled: boolean;
+  narrationVolume: number;
+  musicVolume: number;
+};
 
 function formatMoney(cents: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(cents / 100);
@@ -46,8 +57,14 @@ export default function Home() {
   const [style, setStyle] = useState<string>("3d-toon");
   const [narrationEnabled, setNarrationEnabled] = useState(true);
   const [musicEnabled, setMusicEnabled] = useState(true);
+  const [narrationScript, setNarrationScript] = useState("");
+  const [narrationVoice, setNarrationVoice] = useState<(typeof NARRATION_VOICES)[number]>(NARRATION_VOICES[0]);
+  const [musicStyle, setMusicStyle] = useState<string>(MUSIC_STYLES[0].id);
+  const [musicPrompt, setMusicPrompt] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
   const [savedShots, setSavedShots] = useState<Record<number, { prompt: string; visualStyle: string }>>({});
+  const [durationEdit, setDurationEdit] = useState<{ shotId: number; seconds: number } | null>(null);
+  const [editorSettingsDraft, setEditorSettingsDraft] = useState<EditorSettingsDraft | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
   const urlState = useMemo(() => new URLSearchParams(window.location.search).get("checkout"), []);
   const utils = trpc.useUtils();
@@ -84,6 +101,7 @@ export default function Home() {
     onSuccess: () => {
       void utils.studio.getProject.invalidate({ projectId: selectedProjectId ?? 0 });
       void utils.studio.listProjects.invalidate();
+      void utils.rendering.quote.invalidate({ projectId: selectedProjectId ?? 0 });
     },
     onError: error => toast.error(error.message),
   });
@@ -91,6 +109,36 @@ export default function Home() {
     onSuccess: () => {
       void utils.studio.getProject.invalidate({ projectId: selectedProjectId ?? 0 });
       void utils.studio.listProjects.invalidate();
+      void utils.rendering.quote.invalidate({ projectId: selectedProjectId ?? 0 });
+    },
+    onError: error => toast.error(error.message),
+  });
+  const setShotDuration = trpc.studio.setShotDuration.useMutation({
+    onSuccess: async result => {
+      setDurationEdit(null);
+      await Promise.all([
+        utils.studio.getProject.invalidate({ projectId: selectedProjectId ?? 0 }),
+        utils.studio.listProjects.invalidate(),
+        utils.rendering.quote.invalidate({ projectId: selectedProjectId ?? 0 }),
+      ]);
+      toast.success(`Timing saved · ${result.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0)} seconds total.`);
+    },
+    onError: error => toast.error(error.message),
+  });
+  const updateEditSettings = trpc.studio.updateEditSettings.useMutation({
+    onSuccess: async () => {
+      await Promise.all([
+        utils.studio.getProject.invalidate({ projectId: selectedProjectId ?? 0 }),
+        utils.rendering.quote.invalidate({ projectId: selectedProjectId ?? 0 }),
+      ]);
+      toast.success("Edit settings saved for the next render.");
+    },
+    onError: error => toast.error(error.message),
+  });
+  const draftScript = trpc.ideation.draftScript.useMutation({
+    onSuccess: result => {
+      setNarrationScript(result.script);
+      toast.success(`Script drafted · about ${result.durationSeconds} seconds. Review it before building the scene.`);
     },
     onError: error => toast.error(error.message),
   });
@@ -113,7 +161,48 @@ export default function Home() {
   const allowedStyleIds = new Set(VISUAL_STYLES.slice(0, account?.isPaid ? VISUAL_STYLES.length : FREE_TRIAL.styleCount).map(item => item.id));
   const selected = project.data;
   const shots = selected?.shots ?? [];
+  const projectLocked = Boolean(selected && ["queued", "generating", "assembling"].includes(selected.status));
+  useEffect(() => {
+    if (!selected) return;
+    setDurationEdit(null);
+    setEditorSettingsDraft({
+      transitionStyle: selected.transitionStyle ?? "cut",
+      captionsEnabled: Boolean(selected.captionsEnabled),
+      narrationVolume: selected.narrationVolume ?? 100,
+      musicVolume: selected.musicVolume ?? 20,
+    });
+  }, [selected?.id, selected?.updatedAt]);
+  const timelinePreview = useMemo(() => {
+    if (!selected || !durationEdit) return shots;
+    try {
+      return rebalanceShotDurations(shots, durationEdit.shotId, durationEdit.seconds, selected.durationSeconds);
+    } catch {
+      return shots;
+    }
+  }, [durationEdit, selected?.durationSeconds, shots]);
+  const currentEditSettings: EditorSettingsDraft | null = selected ? editorSettingsDraft ?? {
+    transitionStyle: selected.transitionStyle ?? "cut",
+    captionsEnabled: Boolean(selected.captionsEnabled),
+    narrationVolume: selected.narrationVolume ?? 100,
+    musicVolume: selected.musicVolume ?? 20,
+  } : null;
+  const editSettingsDirty = Boolean(selected && currentEditSettings && (
+    currentEditSettings.transitionStyle !== (selected.transitionStyle ?? "cut")
+    || currentEditSettings.captionsEnabled !== Boolean(selected.captionsEnabled)
+    || currentEditSettings.narrationVolume !== (selected.narrationVolume ?? 100)
+    || currentEditSettings.musicVolume !== (selected.musicVolume ?? 20)
+  ));
+  const shotDraftDirty = shots.some(shot => {
+    const draft = savedShots[shot.id];
+    return Boolean(draft && (draft.prompt !== shot.prompt || draft.visualStyle !== shot.visualStyle));
+  });
+  const timingDraftDirty = Boolean(durationEdit && shots.find(shot => shot.id === durationEdit.shotId)?.durationSeconds !== durationEdit.seconds);
+  const editorSaving = updateShot.isPending || reorderShots.isPending || setShotDuration.isPending || updateEditSettings.isPending;
+  const editorHasUnsavedChanges = shotDraftDirty || timingDraftDirty || editSettingsDirty;
   const currentCredits = account?.credits ?? (isAuthenticated ? 0 : FREE_TRIAL.credits);
+  const scriptWordCount = narrationScript.trim().split(/\s+/).filter(Boolean).length;
+  const scriptDurationSeconds = narrationEnabled && scriptWordCount ? estimateNarrationDurationSeconds(narrationScript) : 0;
+  const currentCreditAllowance = account?.isPaid && PLANS[account.plan as PlanKey] ? PLANS[account.plan as PlanKey].credits : FREE_TRIAL.credits;
 
   function beginLogin() {
     toast.message("Sign in with Manus to save projects and start your trial.");
@@ -136,10 +225,50 @@ export default function Home() {
       toast.error("Add a little more detail to your story prompt first.");
       return;
     }
-    createDraft.mutate({ prompt: prompt.trim(), durationSeconds: duration, visualStyle: style });
+    if (narrationEnabled && !narrationScript.trim()) {
+      toast.error("Add or draft the narration script first, or switch narration off. Reelcraft keeps the complete script verbatim.");
+      return;
+    }
+    const targetDurationSeconds = scriptDurationSeconds || duration;
+    const maxDuration = account?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds;
+    if (targetDurationSeconds > maxDuration) {
+      toast.error(`This script is about ${targetDurationSeconds} seconds, above your ${maxDuration}-second plan limit. Shorten it or upgrade; the script will not be truncated.`);
+      changeView("plans");
+      return;
+    }
+    createDraft.mutate({
+      prompt: prompt.trim(),
+      durationSeconds: targetDurationSeconds,
+      visualStyle: style,
+      narrationEnabled,
+      narrationScript: narrationScript.trim(),
+      narrationVoice,
+      musicEnabled,
+      musicStyle,
+      musicPrompt: musicPrompt.trim(),
+      transitionStyle: "cut",
+      captionsEnabled: narrationEnabled && Boolean(narrationScript.trim()),
+      narrationVolume: 100,
+      musicVolume: 20,
+    });
+  }
+
+  function useIdea(idea: IdeaLabIdea) {
+    const storyBrief = [
+      idea.title,
+      `Opening hook: ${idea.hook}`,
+      ...idea.outline.map((beat, index) => `Beat ${index + 1}: ${beat}`),
+      `Payoff: ${idea.payoff}`,
+      `Call to action: ${idea.cta}`,
+    ].join("\n");
+    setPrompt(storyBrief.slice(0, 1200));
+    setStyle(idea.visualStyle);
+    changeView("studio");
+    toast.success("Idea added to your story brief. Edit it before creating a storyboard.");
   }
 
   function saveShot(shotId: number, originalPrompt: string, originalStyle: string) {
+    if (projectLocked) return;
     const draft = savedShots[shotId] ?? { prompt: originalPrompt, visualStyle: originalStyle };
     if (draft.prompt.trim().length < 4) {
       toast.error("A scene prompt needs at least four characters.");
@@ -149,11 +278,22 @@ export default function Home() {
   }
 
   function moveShot(position: number, direction: -1 | 1) {
+    if (projectLocked) return;
     const nextPosition = position + direction;
     if (nextPosition < 0 || nextPosition >= shots.length || !selectedProjectId) return;
     const ids = shots.map(shot => shot.id);
     [ids[position], ids[nextPosition]] = [ids[nextPosition], ids[position]];
     reorderShots.mutate({ projectId: selectedProjectId, shotIds: ids });
+  }
+
+  function saveShotTiming(shotId: number) {
+    if (!selectedProjectId || projectLocked || durationEdit?.shotId !== shotId) return;
+    setShotDuration.mutate({ projectId: selectedProjectId, shotId, durationSeconds: durationEdit.seconds });
+  }
+
+  function saveEditSettings() {
+    if (!selectedProjectId || projectLocked || !currentEditSettings) return;
+    updateEditSettings.mutate({ projectId: selectedProjectId, ...currentEditSettings });
   }
 
   function checkoutBanner() {
@@ -179,7 +319,7 @@ export default function Home() {
       <aside className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}>
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true"><span /><span /><span /><i /></div>
-          <div><div className="brand-name">reelcraft<span>®</span></div><div className="brand-caption">AI VIDEO STUDIO</div></div>
+          <div><div className="brand-name">reelcraft</div><div className="brand-caption">AI VIDEO STUDIO</div></div>
           <button className="icon-button mobile-close" aria-label="Close menu" onClick={() => setMobileNavOpen(false)}><X size={17} /></button>
         </div>
 
@@ -193,6 +333,7 @@ export default function Home() {
         <nav className="primary-nav" aria-label="Main navigation">
           <button className={`nav-item ${view === "studio" ? "nav-active" : ""}`} onClick={() => changeView("studio")}><Clapperboard size={18} /><span>Studio</span><span className="nav-key">⌘ 1</span></button>
           <button className={`nav-item ${view === "editor" ? "nav-active" : ""}`} onClick={() => selectedProjectId ? changeView("editor") : changeView("studio")}><Film size={18} /><span>Scene editor</span></button>
+          <button className={`nav-item ${view === "ideas" ? "nav-active" : ""}`} onClick={() => changeView("ideas")}><Lightbulb size={18} /><span>Brainstorm Lab</span></button>
           <button className={`nav-item ${view === "plans" ? "nav-active" : ""}`} onClick={() => changeView("plans")}><Sparkles size={18} /><span>Plans & credits</span></button>
           <button className={`nav-item ${view === "billing" ? "nav-active" : ""}`} onClick={() => changeView("billing")}><History size={18} /><span>Billing history</span></button>
         </nav>
@@ -200,13 +341,13 @@ export default function Home() {
         <div className="trial-card">
           <div className="trial-card-top"><span className="trial-spark"><Sparkles size={14} /></span><span>{account?.isPaid ? `${account.plan} plan` : "FREE TRIAL"}</span><span className="trial-days">{account?.isPaid ? "ACTIVE" : account?.trialActive ? "7 DAYS" : "ENDED"}</span></div>
           <div className="trial-credits"><strong>{currentCredits}</strong><span>credits left</span></div>
-          <div className="credit-meter"><span style={{ width: `${Math.min(100, Math.max(0, currentCredits / (account?.isPaid ? 1000 : FREE_TRIAL.credits) * 100))}%` }} /></div>
+          <div className="credit-meter"><span style={{ width: `${Math.min(100, Math.max(0, currentCredits / currentCreditAllowance * 100))}%` }} /></div>
           <div className="trial-facts"><span><Check size={12} /> {account?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds}s max</span><span><Check size={12} /> {account?.styleLimit ?? FREE_TRIAL.styleCount} styles</span></div>
           <button className="trial-upgrade" onClick={() => changeView("plans")}>{account?.isPaid ? "Add credits" : "Explore plans"}<ChevronRight size={14} /></button>
         </div>
 
         <div className="sidebar-bottom">
-          <button className="help-link" onClick={() => toast.message("Need a hand? Reach us at support@reelcraft.studio.")}><CircleHelp size={16} /> Help center</button>
+          <button className="help-link" onClick={() => toast.message("Support contact details will be published here before launch.")}><CircleHelp size={16} /> Help center</button>
           {isAuthenticated ? (
             <button className="profile-row" onClick={() => void logout()} title="Sign out">
               <span className="profile-avatar">{initials(user?.name)}</span><span className="profile-copy"><strong>{user?.name || "Creator"}</strong><small>{user?.email || "Signed in"}</small></span><LogOut size={15} />
@@ -223,7 +364,7 @@ export default function Home() {
         <header className="topbar">
           <div className="topbar-left">
             <button className="icon-button mobile-menu" aria-label="Open menu" onClick={() => setMobileNavOpen(true)}><Menu size={19} /></button>
-            <span className="breadcrumb">Workspace</span><ChevronRight size={14} /><strong>{view === "studio" ? "Studio" : view === "editor" ? "Scene editor" : view === "plans" ? "Plans & credits" : "Billing history"}</strong>
+            <span className="breadcrumb">Workspace</span><ChevronRight size={14} /><strong>{view === "studio" ? "Studio" : view === "editor" ? "Scene editor" : view === "ideas" ? "Brainstorm Lab" : view === "plans" ? "Plans & credits" : "Billing history"}</strong>
           </div>
           <div className="topbar-actions">
             <button className="credits-pill" onClick={() => changeView("plans")}><span className="credit-dot" /><strong>{currentCredits}</strong><span>credits</span><Plus size={14} /></button>
@@ -236,7 +377,7 @@ export default function Home() {
           {view === "studio" && (
             <>
               <section className="welcome-row">
-                <div><p className="eyebrow">TUESDAY, NOVEMBER 3, 2026 <span className="eyebrow-dot" /> YOUR NEXT SHORT STARTS HERE</p><h1>Make a little <em>movie magic.</em></h1><p className="welcome-sub">Turn a spark of an idea into a short worth watching twice.</p></div>
+                <div><p className="eyebrow">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }).toUpperCase()} <span className="eyebrow-dot" /> YOUR NEXT SHORT STARTS HERE</p><h1>Make a little <em>movie magic.</em></h1><p className="welcome-sub">Turn a spark of an idea into a short worth watching twice.</p></div>
                 <div className="week-pill"><span className="week-avatars"><i>A</i><i>J</i><i>M</i></span><span>Made for creators</span><span className="pill-arrow">↗</span></div>
               </section>
 
@@ -249,16 +390,21 @@ export default function Home() {
                 <label className="prompt-label" htmlFor="story-prompt">YOUR VIDEO IDEA</label>
                 <textarea id="story-prompt" className="story-prompt" value={prompt} onChange={event => setPrompt(event.target.value)} maxLength={1200} placeholder="A tiny fox finds a glowing doorway hidden beneath an old forest bridge…" />
                 <div className="composer-meta"><span>{prompt.length}/1200</span><span><Sparkles size={13} /> Clear details help shape each shot</span></div>
+                <div className="script-entry">
+                  <div className="script-entry-heading"><div><label htmlFor="narration-script">NARRATION SCRIPT <span>· OPTIONAL, USED VERBATIM</span></label><small>At roughly 150 words per minute, your script sets the short's target runtime.</small><small>Your story prompt is sent to Google Gemini for drafting; usage may be billable to the configured API account.</small></div><button className="button-small" type="button" disabled={draftScript.isPending || prompt.trim().length < 12} onClick={() => { if (!isAuthenticated) return beginLogin(); draftScript.mutate({ prompt: prompt.trim(), targetDurationSeconds: Math.min(duration, account?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds) }); }}>{draftScript.isPending ? "Drafting…" : "Draft from idea"}</button></div>
+                  <textarea id="narration-script" className="narration-script-input" value={narrationScript} onChange={event => setNarrationScript(event.target.value)} maxLength={5000} placeholder="Paste your complete narration, or draft a first pass from your idea. Reelcraft will keep the whole script—never cut it off to fit a plan." />
+                  <div className="script-entry-meta"><span>{scriptWordCount} words · {narrationEnabled && scriptWordCount ? `about ${scriptDurationSeconds} seconds` : "turn Narration on to use this as the video timing"}</span><span>Full script is preserved. Longer scripts may need a higher plan.</span></div>
+                </div>
                 <div className="composer-options">
                   <div className="option-stack">
                     <span className="option-heading">LENGTH</span>
                     <div className="segmented-options">
                       {[30, 60, 90, 120].map(seconds => {
                         const locked = seconds > (account?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds);
-                        return <button key={seconds} title={locked ? "Unlock with a paid plan" : undefined} className={`duration-option ${duration === seconds ? "selected" : ""} ${locked ? "option-locked" : ""}`} onClick={() => locked ? changeView("plans") : setDuration(seconds)}>{seconds < 60 ? `${seconds}s` : `${seconds / 60}m`}{locked && <LockKeyhole size={11} />}</button>;
+                        return <button key={seconds} title={locked ? "Unlock with a paid plan" : scriptDurationSeconds ? "The narration script sets the target runtime" : undefined} className={`duration-option ${duration === seconds ? "selected" : ""} ${locked ? "option-locked" : ""}`} disabled={Boolean(scriptDurationSeconds) && !locked} onClick={() => locked ? changeView("plans") : setDuration(seconds)}>{seconds < 60 ? `${seconds}s` : `${seconds / 60}m`}{locked && <LockKeyhole size={11} />}</button>;
                       })}
                     </div>
-                    <span className="option-caption">{account?.isPaid ? "Up to 2 minutes on your plan" : "Trial videos are capped at 60 seconds"}</span>
+                    <span className="option-caption">{scriptDurationSeconds ? `Full script sets about ${scriptDurationSeconds}s at 150 words/min` : `Up to ${account?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds}s on your current access`}</span>
                   </div>
                   <div className="option-stack style-stack">
                     <span className="option-heading">VISUAL STYLE <span>· {account?.styleLimit ?? FREE_TRIAL.styleCount} UNLOCKED</span></span>
@@ -274,14 +420,19 @@ export default function Home() {
                 </div>
                 <div className="composer-footer">
                   <div className="sound-toggles">
-                    <button className={`sound-toggle ${narrationEnabled ? "sound-toggle-on" : ""}`} onClick={() => setNarrationEnabled(!narrationEnabled)} aria-pressed={narrationEnabled}><AudioLines size={16} /><span><strong>Narration</strong><small>{narrationEnabled ? "On · render pending" : "Off"}</small></span><i /></button>
-                    <button className={`sound-toggle ${musicEnabled ? "sound-toggle-on" : ""}`} onClick={() => setMusicEnabled(!musicEnabled)} aria-pressed={musicEnabled}><Music2 size={16} /><span><strong>Music</strong><small>{musicEnabled ? "On · render pending" : "Off"}</small></span><i /></button>
+                    <button className={`sound-toggle ${narrationEnabled ? "sound-toggle-on" : ""}`} onClick={() => setNarrationEnabled(!narrationEnabled)} aria-pressed={narrationEnabled}><AudioLines size={16} /><span><strong>Narration</strong><small>{narrationEnabled ? "On · exact script" : "Off"}</small></span><i /></button>
+                    <button className={`sound-toggle ${musicEnabled ? "sound-toggle-on" : ""}`} onClick={() => setMusicEnabled(!musicEnabled)} aria-pressed={musicEnabled}><Music2 size={16} /><span><strong>Music</strong><small>{musicEnabled ? "On · Lyria soundtrack" : "Off"}</small></span><i /></button>
                   </div>
+                  <details className="sound-settings"><summary><Music2 size={14} /> Voice &amp; music direction <ChevronDown size={14} /></summary><div className="sound-settings-grid">
+                    <label>NARRATION VOICE<select value={narrationVoice} onChange={event => setNarrationVoice(event.target.value as (typeof NARRATION_VOICES)[number])} disabled={!narrationEnabled}>{NARRATION_VOICES.map(voice => <option key={voice} value={voice}>{voice}</option>)}</select></label>
+                    <label>SOUNDTRACK STYLE<select value={musicStyle} onChange={event => setMusicStyle(event.target.value)} disabled={!musicEnabled}>{MUSIC_STYLES.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+                    <label className="sound-prompt-label">OPTIONAL MUSIC DIRECTION<input value={musicPrompt} onChange={event => setMusicPrompt(event.target.value)} maxLength={280} disabled={!musicEnabled} placeholder="e.g. a gentle lift into an optimistic ending" /></label>
+                  </div></details>
                   <button className="button-primary button-create" onClick={handleCreateDraft} disabled={createDraft.isPending}>
                     <span>{createDraft.isPending ? "Preparing…" : "Build my scene draft"}</span><span className="button-icon">{createDraft.isPending ? <span className="mini-spinner" /> : <ArrowDown size={16} />}</span>
                   </button>
                 </div>
-                <div className="composer-footnote"><ShieldCheck size={13} /> Trial limits are checked before a scene draft is saved.<span>Credit use begins when rendering is connected.</span></div>
+                <div className="composer-footnote"><ShieldCheck size={13} /> Duration, styles, and scene prompts are checked before saving. Rendering shows an estimated Google API charge and asks for confirmation first.</div>
               </section>
 
               <section className="recent-section">
@@ -303,13 +454,19 @@ export default function Home() {
                 )}
               </section>
 
-              <section className="bottom-callout"><div className="callout-star"><Sparkles size={18} /></div><div><strong>Ready for longer stories?</strong><span>Unlock 2-minute shorts and all 8 visual styles.</span></div><button className="button-outline" onClick={() => changeView("plans")}>Compare plans <ChevronRight size={15} /></button></section>
+              <section className="bottom-callout"><div className="callout-star"><Sparkles size={18} /></div><div><strong>Ready for longer stories?</strong><span>Studio supports up to two minutes with all 8 visual styles.</span></div><button className="button-outline" onClick={() => changeView("plans")}>Compare plans <ChevronRight size={15} /></button></section>
             </>
           )}
 
+          {view === "ideas" && (isAuthenticated ? (
+            <IdeaLab onUseIdea={useIdea} availableStyles={[...allowedStyleIds]} />
+          ) : (
+            <section className="idea-login-card"><div className="idea-login-icon"><Lightbulb size={22} /></div><p className="eyebrow">BRAINSTORM LAB</p><h1>Make room for the <em>next idea.</em></h1><p>Sign in to generate a private idea set from your brief and turn one direction into a storyboard.</p><button className="button-primary" onClick={beginLogin}>Sign in to brainstorm <ChevronRight size={15} /></button><small>Idea prompts use the configured Gemini API and are not saved until you choose to create a project.</small></section>
+          ))}
+
           {view === "editor" && (
             <section className="editor-page">
-              <div className="editor-titlebar"><button className="back-link" onClick={() => changeView("studio")}><ArrowLeft size={16} /> Back to Studio</button><div className="editor-title"><div><p className="eyebrow">SCENE EDITOR <span className="eyebrow-dot" /> {selected?.status ?? "DRAFT"}</p><h1>{selected?.title ?? "Choose a scene draft"}</h1></div><div className="editor-actions"><span className="autosave-label"><CheckCircle2 size={14} /> {updateShot.isPending || reorderShots.isPending ? "Saving…" : "All changes saved"}</span><button className="button-primary" onClick={() => changeView("plans")}><Sparkles size={15} /> Plans & credits</button></div></div></div>
+              <div className="editor-titlebar"><button className="back-link" onClick={() => changeView("studio")}><ArrowLeft size={16} /> Back to Studio</button><div className="editor-title"><div><p className="eyebrow">SCENE EDITOR <span className="eyebrow-dot" /> {selected?.status ?? "DRAFT"}</p><h1>{selected?.title ?? "Choose a scene draft"}</h1></div><div className="editor-actions"><span className="autosave-label" aria-live="polite">{editorSaving ? <span className="mini-spinner" aria-hidden="true" /> : <CheckCircle2 size={14} />} {editorSaving ? "Saving…" : editorHasUnsavedChanges ? "Unsaved edits" : "All changes saved"}</span><button className="button-primary" onClick={() => changeView("plans")}><Sparkles size={15} /> Plans & credits</button></div></div></div>
               {!selectedProjectId ? (
                 <div className="empty-editor"><div className="empty-film"><Film size={26} /></div><h2>Choose a storyboard to edit</h2><p>Open a saved draft from your Studio shelf, or start a new story.</p><button className="button-primary" onClick={() => changeView("studio")}>Start in Studio <ChevronRight size={15} /></button></div>
               ) : project.isLoading ? (
@@ -321,28 +478,48 @@ export default function Home() {
                   <div className="editor-workspace">
                     <div className="story-preview">
                       <div className="preview-frame"><img src={thumbnails[(shots[0]?.visualStyle ?? style) as keyof typeof thumbnails] || thumbnails["3d-toon"]} alt="Selected scene preview" /><div className="preview-gradient" /><div className="preview-overlay-top"><span className="preview-label"><span className="live-dot" /> STORYBOARD PREVIEW</span><button className="icon-button preview-more" onClick={() => toast.message("Your shot order and scene prompts are saved to this draft.")}><CircleHelp size={17} /></button></div><div className="preview-caption"><span>{selected?.title}</span><small>{selected?.durationSeconds}s · Vertical short</small></div><div className="preview-play-button"><span className="play-triangle" /></div></div>
-                      <div className="timeline-header"><div><strong>SHOT SEQUENCE</strong><span>{shots.length} scenes <i>·</i> drag with arrows to reorder</span></div><span className="timeline-total">{selected?.durationSeconds}s total</span></div>
+                      <div className="timeline-header"><div><strong>SCENE TIMELINE</strong><span>{shots.length} scenes <i>·</i> reorder with arrows · timing stays balanced</span></div><span className="timeline-total">{selected?.durationSeconds}s total</span></div>
+                      <div className="visual-timeline" role="group" aria-label="Scene timeline proportions">
+                        {timelinePreview.map((shot, index) => <button className="visual-timeline-segment" key={shot.id} style={{ flex: `${Math.max(1, shot.durationSeconds)} 1 0%` }} title={`Scene ${index + 1}: ${shot.durationSeconds} seconds`} onClick={() => document.getElementById(`scene-card-${shot.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>
+                          <span>{String(index + 1).padStart(2, "0")}</span><small>{shot.durationSeconds}s</small>
+                        </button>)}
+                      </div>
                       <div className="shot-sequence">
-                        {shots.map((shot, index) => <div className="shot-timeline-card" key={shot.id}><div className="shot-timeline-thumb"><img src={thumbnails[shot.visualStyle as keyof typeof thumbnails] || thumbnails["3d-toon"]} alt="" /><span>{String(index + 1).padStart(2, "0")}</span></div><div className="shot-timeline-copy"><strong>{["Opening frame", "The moment", "Closing beat"][index] ?? `Scene ${index + 1}`}</strong><small>{shot.durationSeconds}s · {VISUAL_STYLES.find(item => item.id === shot.visualStyle)?.name ?? shot.visualStyle}</small></div><div className="reorder-controls"><button className="icon-button mini-icon" disabled={index === 0 || reorderShots.isPending} onClick={() => moveShot(index, -1)} aria-label="Move shot up"><ArrowUp size={14} /></button><button className="icon-button mini-icon" disabled={index === shots.length - 1 || reorderShots.isPending} onClick={() => moveShot(index, 1)} aria-label="Move shot down"><ArrowDown size={14} /></button></div></div>)}
+                        {shots.map((shot, index) => <div className="shot-timeline-card" key={shot.id}><div className="shot-timeline-thumb"><img src={thumbnails[shot.visualStyle as keyof typeof thumbnails] || thumbnails["3d-toon"]} alt="" /><span>{String(index + 1).padStart(2, "0")}</span></div><div className="shot-timeline-copy"><strong>{["Opening frame", "The moment", "Closing beat"][index] ?? `Scene ${index + 1}`}</strong><small>{shot.durationSeconds}s · {VISUAL_STYLES.find(item => item.id === shot.visualStyle)?.name ?? shot.visualStyle}</small></div><div className="reorder-controls"><button className="icon-button mini-icon" disabled={projectLocked || index === 0 || reorderShots.isPending} onClick={() => moveShot(index, -1)} aria-label="Move shot up"><ArrowUp size={14} /></button><button className="icon-button mini-icon" disabled={projectLocked || index === shots.length - 1 || reorderShots.isPending} onClick={() => moveShot(index, 1)} aria-label="Move shot down"><ArrowDown size={14} /></button></div></div>)}
                       </div>
                     </div>
                     <div className="shot-inspector"><div className="inspector-heading"><div><p className="eyebrow">SHOT CONTROLS</p><h2>Shape the scene</h2></div><span className="controls-tag">PROMPT + STYLE</span></div>
                       {shots.map((shot, index) => {
                         const value = savedShots[shot.id] ?? { prompt: shot.prompt, visualStyle: shot.visualStyle };
-                        return <article className="shot-edit-card" key={shot.id}>
-                          <div className="shot-edit-head"><div className="shot-number">{String(index + 1).padStart(2, "0")}</div><div><strong>{["Opening frame", "The moment", "Closing beat"][index] ?? `Scene ${index + 1}`}</strong><span>{shot.durationSeconds} seconds</span></div><button className="icon-button mini-icon" title={index === 0 ? "Move down" : "Move up"} onClick={() => moveShot(index, index === 0 ? 1 : -1)}>{index === 0 ? <ArrowDown size={14} /> : <ArrowUp size={14} />}</button></div>
+                        const previewShot = timelinePreview.find(item => item.id === shot.id) ?? shot;
+                        const durationValue = durationEdit?.shotId === shot.id ? durationEdit.seconds : shot.durationSeconds;
+                        const durationMax = Math.max(1, (selected?.durationSeconds ?? shots.length) - Math.max(0, shots.length - 1));
+                        return <article className="shot-edit-card" id={`scene-card-${shot.id}`} key={shot.id}>
+                          <div className="shot-edit-head"><div className="shot-number">{String(index + 1).padStart(2, "0")}</div><div><strong>{["Opening frame", "The moment", "Closing beat"][index] ?? `Scene ${index + 1}`}</strong><span>{previewShot.durationSeconds} seconds</span></div><button className="icon-button mini-icon" title={index === 0 ? "Move down" : "Move up"} onClick={() => moveShot(index, index === 0 ? 1 : -1)}>{index === 0 ? <ArrowDown size={14} /> : <ArrowUp size={14} />}</button></div>
+                          <div className="scene-duration-control"><label htmlFor={`scene-duration-${shot.id}`}><span>SCENE LENGTH</span><strong>{durationValue}s</strong></label><input id={`scene-duration-${shot.id}`} type="range" min={1} max={durationMax} step={1} value={durationValue} disabled={projectLocked || setShotDuration.isPending} onChange={event => setDurationEdit({ shotId: shot.id, seconds: Number(event.target.value) })} aria-label={`Duration of scene ${index + 1}`} /><div className="scene-duration-footer"><span>{projectLocked ? "Timing is locked while this render is active." : `Other scenes rebalance to keep the full ${selected?.durationSeconds}s runtime.`}</span>{durationEdit?.shotId === shot.id && durationEdit.seconds !== shot.durationSeconds && <button className="button-small" type="button" onClick={() => saveShotTiming(shot.id)} disabled={projectLocked || setShotDuration.isPending}>{setShotDuration.isPending ? "Saving…" : "Save timing"}</button>}</div></div>
                           <label className="inspector-label" htmlFor={`shot-prompt-${shot.id}`}>SCENE PROMPT</label>
-                          <textarea id={`shot-prompt-${shot.id}`} className="shot-prompt-input" value={value.prompt} onChange={event => setSavedShots(previous => ({ ...previous, [shot.id]: { ...value, prompt: event.target.value } }))} maxLength={1200} />
+                          <textarea id={`shot-prompt-${shot.id}`} className="shot-prompt-input" value={value.prompt} disabled={projectLocked} onChange={event => setSavedShots(previous => ({ ...previous, [shot.id]: { ...value, prompt: event.target.value } }))} maxLength={1200} />
                           <label className="inspector-label" htmlFor={`shot-style-${shot.id}`}>VISUAL STYLE</label>
-                          <div className="select-wrap"><select id={`shot-style-${shot.id}`} className="shot-style-select" value={value.visualStyle} onChange={event => setSavedShots(previous => ({ ...previous, [shot.id]: { ...value, visualStyle: event.target.value } }))}>{VISUAL_STYLES.map(item => <option key={item.id} value={item.id} disabled={!allowedStyleIds.has(item.id)}>{item.name}{allowedStyleIds.has(item.id) ? "" : " · upgrade"}</option>)}</select><ChevronDown size={15} /></div>
-                          <div className="shot-edit-footer"><span>{value.prompt.length}/1200</span><button className="button-small" onClick={() => saveShot(shot.id, shot.prompt, shot.visualStyle)} disabled={updateShot.isPending || (value.prompt === shot.prompt && value.visualStyle === shot.visualStyle)}>{updateShot.isPending ? "Saving…" : "Save scene"}</button></div>
+                          <div className="select-wrap"><select id={`shot-style-${shot.id}`} className="shot-style-select" value={value.visualStyle} disabled={projectLocked} onChange={event => setSavedShots(previous => ({ ...previous, [shot.id]: { ...value, visualStyle: event.target.value } }))}>{VISUAL_STYLES.map(item => <option key={item.id} value={item.id} disabled={!allowedStyleIds.has(item.id)}>{item.name}{allowedStyleIds.has(item.id) ? "" : " · upgrade"}</option>)}</select><ChevronDown size={15} /></div>
+                          <div className="shot-edit-footer"><span>{value.prompt.length}/1200</span><button className="button-small" onClick={() => saveShot(shot.id, shot.prompt, shot.visualStyle)} disabled={projectLocked || updateShot.isPending || (value.prompt === shot.prompt && value.visualStyle === shot.visualStyle)}>{updateShot.isPending ? "Saving…" : "Save scene"}</button></div>
                         </article>;
                       })}
                       <div className="inspector-note"><LockKeyhole size={14} /><span>Trial access: 60 seconds max, 3 styles, 10 credits.</span><button onClick={() => changeView("plans")}>Upgrade</button></div>
                     </div>
                   </div>
-                  <div className="editor-sound-row"><div className="sound-row-icon"><Music2 size={17} /></div><div><strong>Sound setup · preview only</strong><span>Narration and music generation are not connected yet.</span></div><button className="sound-edit-link" onClick={() => changeView("studio")}>Adjust options <ChevronRight size={14} /></button></div>
-                  <p className="render-notice"><ShieldCheck size={14} /> This version saves editable storyboards; video rendering and audio generation are the next integration step.</p>
+                  {selected && currentEditSettings && <section className="editor-settings-panel" aria-label="Final edit settings">
+                    <div className="editor-settings-heading"><div><p className="eyebrow">FINAL EDIT</p><h2>Make it feed-ready</h2><span>Small finishing choices, saved with this project.</span></div><span className="editor-settings-badge">SIMPLE MIX</span></div>
+                    <div className="editor-settings-grid">
+                      <label className="editor-setting-select">BETWEEN SCENES<select value={currentEditSettings.transitionStyle} disabled={projectLocked} onChange={event => setEditorSettingsDraft(previous => ({ ...(previous ?? currentEditSettings), transitionStyle: event.target.value as "cut" | "crossfade" }))}><option value="cut">Clean cut</option><option value="crossfade">Soft crossfade</option></select><small>Applied only where one scene ends and the next begins.</small></label>
+                      <label className="editor-caption-setting"><input type="checkbox" checked={currentEditSettings.captionsEnabled} disabled={projectLocked || !selected.narrationEnabled || !selected.narrationScript?.trim()} onChange={event => setEditorSettingsDraft(previous => ({ ...(previous ?? currentEditSettings), captionsEnabled: event.target.checked }))} /><span><strong><Captions size={15} /> On-video captions</strong><small>{selected.narrationScript?.trim() ? "Timed from the complete saved narration script." : "Add an enabled narration script to use captions."}</small></span></label>
+                      <label className="editor-volume-setting"><span><strong>Narration</strong><b>{currentEditSettings.narrationVolume}%</b></span><input type="range" min={0} max={150} step={1} value={currentEditSettings.narrationVolume} disabled={projectLocked} onChange={event => setEditorSettingsDraft(previous => ({ ...(previous ?? currentEditSettings), narrationVolume: Number(event.target.value) }))} /><small>0% skips TTS; 100% is normal voice level.</small></label>
+                      <label className="editor-volume-setting"><span><strong>Music</strong><b>{currentEditSettings.musicVolume}%</b></span><input type="range" min={0} max={100} step={1} value={currentEditSettings.musicVolume} disabled={projectLocked} onChange={event => setEditorSettingsDraft(previous => ({ ...(previous ?? currentEditSettings), musicVolume: Number(event.target.value) }))} /><small>0% skips Lyria; 20% is the default.</small></label>
+                    </div>
+                    <div className="editor-settings-footer"><span>{projectLocked ? "Edit settings lock while this render is active." : "Caption timing is estimated evenly from the full script; no words are removed."}</span><button className="button-small" type="button" onClick={saveEditSettings} disabled={projectLocked || !editSettingsDirty || updateEditSettings.isPending}>{updateEditSettings.isPending ? "Saving…" : "Save final edit"}</button></div>
+                  </section>}
+                  <div className="editor-sound-row"><div className="sound-row-icon"><Music2 size={17} /></div><div><strong>Saved sound direction</strong><span>{selected?.narrationEnabled ? `Narration · ${selected.narrationVoice} voice` : "Narration off"} · {selected?.musicEnabled ? `${MUSIC_STYLES.find(item => item.id === selected.musicStyle)?.name ?? "Music"} soundtrack` : "Music off"}</span></div><button className="sound-edit-link" onClick={() => changeView("studio")}>New story options <ChevronRight size={14} /></button></div>
+                  {selected?.narrationScript && <details className="saved-script-view"><summary>View saved narration · {selected.narrationScript.trim().split(/\s+/).filter(Boolean).length} words</summary><p>{selected.narrationScript}</p></details>}
+                  {selectedProjectId && selected && (editorHasUnsavedChanges || editorSaving) ? <div className="render-message" role="status">Save all scene, timing, and final-edit changes before reviewing the render estimate.</div> : selectedProjectId && selected && <RenderPanel projectId={selectedProjectId} projectTitle={selected.title} durationSeconds={selected.durationSeconds} narrationEnabled={Boolean(selected.narrationEnabled)} narrationVolume={selected.narrationVolume} musicEnabled={Boolean(selected.musicEnabled)} musicVolume={selected.musicVolume} />}
                 </>
               )}
             </section>
@@ -350,8 +527,8 @@ export default function Home() {
 
           {view === "plans" && (
             <section className="plans-page">
-              <div className="plans-intro"><p className="eyebrow">A LITTLE ROOM TO MAKE MORE</p><h1>Find your <em>creative pace.</em></h1><p>Every new account gets one 7-day trial: 10 credits, three styles, and videos up to 60 seconds. Select a plan during that window to begin billing when the trial ends; after it expires, subscriptions start immediately. This version saves storyboards; video and audio rendering are still being connected.</p></div>
-              <div className="current-plan-banner"><div className="current-plan-icon"><Sparkles size={17} /></div><div><strong>{account?.isPaid ? `${String(account.plan).toUpperCase()} PLAN` : account?.trialActive ? "YOUR 7-DAY FREE TRIAL" : "YOUR TRIAL HAS ENDED"}</strong><span>{account?.isPaid ? `${account.credits} credits available · Full 2-minute access` : `${currentCredits} credits · ${FREE_TRIAL.styleCount} styles · up to ${FREE_TRIAL.maxDurationSeconds} seconds`}</span></div><button className="button-outline" onClick={() => { if (account?.isPaid) portal.mutate({ origin: window.location.origin }); else changeView("studio"); }}>{account?.isPaid ? "Manage plan" : "Back to Studio"}<ChevronRight size={14} /></button></div>
+              <div className="plans-intro"><p className="eyebrow">A LITTLE ROOM TO MAKE MORE</p><h1>Find your <em>creative pace.</em></h1><p>Every new account gets one 7-day trial: 10 credits, three styles, and videos up to 60 seconds. Creator supports up to 60 seconds, Pro up to 90, and Studio up to two minutes. A provided narration script sets the target runtime at about 150 words per minute; Reelcraft never cuts off a script to fit a tier. If you select a plan during the trial, billing begins after day seven; after the trial expires, a new subscription starts immediately.</p></div>
+              <div className="current-plan-banner"><div className="current-plan-icon"><Sparkles size={17} /></div><div><strong>{account?.isPaid ? `${String(account.plan).toUpperCase()} PLAN` : account?.trialActive ? "YOUR 7-DAY FREE TRIAL" : "YOUR TRIAL HAS ENDED"}</strong><span>{account?.isPaid ? `${account.credits} credits available · Up to ${account.maxDurationSeconds} seconds · all styles` : `${currentCredits} credits · ${FREE_TRIAL.styleCount} styles · up to ${FREE_TRIAL.maxDurationSeconds} seconds`}</span></div><button className="button-outline" onClick={() => { if (account?.isPaid) portal.mutate({ origin: window.location.origin }); else changeView("studio"); }}>{account?.isPaid ? "Manage plan" : "Back to Studio"}<ChevronRight size={14} /></button></div>
               <div className="plan-grid">
                 {(Object.values(PLANS) as (typeof PLANS)[PlanKey][]).map(plan => <article className={`plan-card ${plan.key === "pro" ? "plan-featured" : ""}`} key={plan.key}>
                   {plan.key === "pro" && <div className="plan-ribbon">MOST LOVED</div>}
@@ -359,7 +536,7 @@ export default function Home() {
                   <p className="plan-description">{plan.description}</p>
                   <div className="plan-price"><strong>{formatMoney(plan.priceCents)}</strong><span>/ month</span></div>
                   <div className="plan-credit-line"><span className="coin-icon">✦</span><strong>{plan.credits.toLocaleString()}</strong><span>generation credits / month</span></div>
-                  <ul className="plan-includes"><li><Check size={15} /> Up to 2-minute shorts</li><li><Check size={15} /> All {VISUAL_STYLES.length} visual styles</li><li><Check size={15} /> Credits granted after successful payment</li><li><Check size={15} /> One 7-day free trial per account</li></ul>
+                  <ul className="plan-includes"><li><Check size={15} /> Up to {plan.maxDurationSeconds >= 120 ? "2-minute" : `${plan.maxDurationSeconds}-second`} shorts</li><li><Check size={15} /> All {VISUAL_STYLES.length} visual styles</li><li><Check size={15} /> Credits granted after successful payment</li><li><Check size={15} /> One 7-day free trial per account</li></ul>
                   <button className={`plan-cta ${plan.key === "pro" ? "plan-cta-featured" : ""}`} onClick={() => startCheckout("subscription", plan.key)} disabled={checkoutBusy === `subscription:${plan.key}`}>
                     {checkoutBusy === `subscription:${plan.key}` ? "Preparing secure checkout…" : account?.plan === plan.key && account?.isPaid ? "Current plan" : `Choose ${plan.name}`}<ChevronRight size={16} />
                   </button>
@@ -383,7 +560,7 @@ export default function Home() {
             </section>
           )}
 
-          <footer className="page-footer"><span>© 2026 Reelcraft Studio</span><span>Made for stories still taking shape <span className="footer-spark">✳</span></span><button onClick={() => toast.message("Support: support@reelcraft.studio")}>Support</button></footer>
+          <footer className="page-footer"><span>© 2026 Reelcraft Studio</span><span>Made for stories still taking shape <span className="footer-spark">✳</span></span><button onClick={() => toast.message("Support contact details will be published here before launch.")}>Support</button></footer>
         </div>
       </main>
     </div>

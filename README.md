@@ -1,162 +1,150 @@
 # Reelcraft — AI Video Studio
 
-Reelcraft is a premium-style, web-based short-form video storyboard studio. This repository contains the first application version: a signed-in creator workspace, persistent storyboard drafts, per-shot prompt/style editing and reordering, trial and subscription entitlements, Stripe Checkout, and billing history.
+Reelcraft is a premium-style AI short-video studio. Creators can brainstorm a concept, create a script-led storyboard, edit each shot's prompt/style/order and timing, choose cut or crossfade transitions, add script-derived captions, and balance narration/music levels. After reviewing an estimate and explicitly approving, they can request a Gemini render. The server assembles the clips into a private MP4 for playback, download, or device-share handoff.
 
-> **Current scope:** Reelcraft currently saves and edits storyboards; it does **not** render video, generate voiceover, or generate music. The narration/music switches are UI preferences only, and no media-rendering provider or generation worker is connected. The `generation_jobs` table is a persistence scaffold, not an active job queue. See [`TODO.md`](TODO.md) for remaining product work.
+> **Editing scope:** Reelcraft keeps the editor focused rather than imitating a full nonlinear workstation. A simple proportional timeline shows scene lengths; changing one scene rebalances the others to preserve the saved total runtime. Users can edit each prompt/style, reorder shots, select clean cuts or soft crossfades, toggle captions, and set narration/music levels. The renderer automatically normalizes generated footage and applies those settings. It does not provide raw-footage imports, frame-accurate source in/out trimming, keyframes, or multitrack editing.
+>
+> **Social publishing scope:** Export-target preflight covers TikTok, Instagram Reels, and YouTube Shorts using the shared vertical 9:16, 720p H.264 MP4. Target choice tailors the checklist and share title; it does not transcode a different file. Download and device share-sheet handoff are implemented. Direct account connection/server-side feed posting are not enabled; Reelcraft never posts in the background.
 
-## Contents
+## Product limits and plans
 
-- [Product behavior and defaults](#product-behavior-and-defaults)
-- [Architecture](#architecture)
-- [Requirements](#requirements)
-- [Local development](#local-development)
-- [Environment configuration](#environment-configuration)
-- [Database and migrations](#database-and-migrations)
-- [Stripe billing and webhooks](#stripe-billing-and-webhooks)
-- [Quality checks](#quality-checks)
-- [Build and deployment](#build-and-deployment)
-- [Security and operational notes](#security-and-operational-notes)
-- [Roadmap](#roadmap)
+The source of truth for plans, style access, clip planning, and credit costs is [`shared/billing.ts`](shared/billing.ts).
 
-## Product behavior and defaults
+| Access | Price | Monthly credits | Maximum video | Visual styles |
+| --- | ---: | ---: | ---: | --- |
+| Free trial | Free for 7 days | 10 trial credits | 60 seconds | First 3 styles |
+| Creator | $19/month | 120 | 60 seconds | All 8 styles |
+| Pro | $49/month | 400 | 90 seconds | All 8 styles |
+| Studio | $99/month | 700 | 120 seconds | All 8 styles |
 
-The catalog and entitlements are centralized in [`shared/billing.ts`](shared/billing.ts), and checked by server procedures rather than trusted from the browser.
+The eight styles are 3D Toon, Realistic, Claymation, Anime, Watercolor, Stop motion, Cinematic, and Dreamscape. Credit packs are separate one-time purchases: Starter $9/40 credits, Creator $29/150 credits, and Studio $79/500 credits. Prices and grants are USD catalog defaults; change them only in the shared catalog so UI and server remain aligned.
 
-| Access/product | Current default |
-| --- | --- |
-| Free trial | 7 days, 10 trial credits, 60-second maximum, first 3 visual styles |
-| Paid video cap | 120 seconds |
-| Visual styles | 3D Toon, Realistic, Claymation, Anime, Watercolor, Stop motion, Cinematic, Dreamscape |
-| Creator | $19/month, 120 credits per paid billing period |
-| Pro | $49/month, 400 credits per paid billing period |
-| Studio | $99/month, 1,000 credits per paid billing period |
-| Starter credit pack | $9 once, 40 credits |
-| Creator credit pack | $29 once, 150 credits |
-| Studio credit pack | $79 once, 500 credits |
+A script is estimated at 150 words per minute. Reelcraft preserves the complete script and blocks creation/rendering if its estimated runtime exceeds the account's plan cap. Free accounts retain the 60-second and three-style limits even if they later buy credit packs. Paid credits do not expire with the trial.
 
-All prices are USD defaults implemented with Stripe inline `price_data`; they are not Stripe Price IDs. Update the shared catalog deliberately so the UI and server continue to agree. Credit eligibility is checked at one credit per started minute. Since rendering is not implemented, no render currently consumes credits.
+The render quote reserves enough app credits for the planned clip count and permitted retries. Actual app-credit settlement is based on generated media usage; unused reservations are returned. Provider-cost estimates are approximate and may change with Google's pricing, output duration, resolution, and model behavior. Google bills the owner of the configured Gemini API key separately from Reelcraft credits.
 
-A trial starts once per signed-in account. Trial and paid balances are tracked separately: expired trial credits are not usable, while purchased credits remain available on the free plan. Free accounts retain the 60-second and three-style limits even when they have purchased credits; an active paid subscription unlocks the full catalog and two-minute cap.
+## What the rendering pipeline does
+
+The render flow is: brainstorm or enter a prompt → create a saved storyboard → edit/reorder and time scenes → choose cuts/crossfades, captions, and audio levels → review plan/style/credit/provider-cost eligibility → explicitly confirm the consent and billing panel → queue a durable generation job → request Gemini video plus non-muted optional TTS/Lyria audio → normalize, caption, transition, and mix with FFmpeg → save the MP4 to managed storage → play, download, or hand off to a platform-aware device share sheet.
+
+The current provider adapter uses these Google Interactions API models:
+
+- `gemini-omni-1.1-flash` for portrait video clips
+- `gemini-3.8-flash-tts` for verbatim narration
+- `lyria-3.5` for instrumental soundtrack generation
+- `gemini-3.8-flash` for Brainstorm Lab text generation
+
+The model names and documented request surfaces were checked against Google's current API model catalog and developer documentation. That is not a substitute for a real end-to-end render: this project intentionally does not launch a billable provider generation during setup or routine testing. Complete a first live render only after reviewing the cost and provider-data disclosure in the app.
+
+The final video is encoded as vertical 720×1280, 30 fps MP4. Each fixed-duration Gemini clip prompt includes every saved scene beat it overlaps; FFmpeg then splits the returned clip at exact saved scene boundaries before applying clean cuts or scene-boundary crossfades. This preserves the provider clip plan and credit reservation while honoring in-clip timing changes. FFmpeg can burn captions timed proportionally from the complete saved script and mix narration/music at saved levels. A 0% level skips that audio provider call; shorter generated music loops to the requested video length. Caption timing is script-proportional, not provider word-alignment. Output and intermediate file-size limits are enforced. Render records, provider interaction IDs, credit reservations, and leases are stored in MySQL; a server-side recovery loop resumes eligible jobs after a restart. The application authenticates media delivery and supports HTTP Range requests for playback.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  Browser[React + Vite workspace] -->|tRPC over HTTP| API[Express + tRPC]
-  API --> Auth[Manus OAuth/session verification]
-  API --> Billing[Billing and entitlement services]
-  API --> Studio[Storyboard project and shot services]
-  Billing --> DB[(Managed MySQL via Drizzle)]
-  Studio --> DB
-  Billing <-->|Hosted Checkout and Portal| Stripe[Stripe]
-  Stripe -->|Signed raw-body webhook| Webhook[/api/stripe/webhook]
-  Webhook --> Billing
+  UI[React + Vite workspace] -->|tRPC| API[Express + tRPC]
+  UI --> Lab[Brainstorm Lab]
+  API --> Auth[Manus OAuth/session]
+  API --> DB[(Managed MySQL / Drizzle)]
+  API --> Stripe[Stripe Checkout + signed webhooks]
+  API --> Worker[Durable leased render worker]
+  Worker --> Gemini[Google Gemini Interactions API]
+  Worker --> FFmpeg[FFmpeg / ffprobe]
+  Worker --> Storage[Managed object storage]
+  UI -->|authenticated Range proxy| Storage
+  UI -->|MP4 + caption handoff| Share[Device share sheet / download]
 ```
 
-### Main components
+### Main modules
 
-- **Client:** React 19, TypeScript, Vite, TanStack Query and tRPC React. The primary workspace is [`client/src/pages/Home.tsx`](client/src/pages/Home.tsx); the current experience is organized into studio, shot editor, plan selection, and billing views.
-- **Server:** Express hosts the Vite development middleware or production static bundle, tRPC at `/api/trpc`, the OAuth callback, health check, and Stripe webhook. Entry point: [`server/_core/index.ts`](server/_core/index.ts).
-- **Authentication:** The app uses Manus OAuth. The OAuth callback creates/updates the application user and signs the session cookie. User-owned tRPC procedures use the authenticated user ID.
-- **Billing:** [`server/billing.ts`](server/billing.ts) creates authenticated Stripe Checkout and Customer Portal sessions, reports account entitlements, checks duration/style/credit eligibility, and records billing history. Catalog values live in `shared/billing.ts`.
-- **Storyboard:** [`server/studio.ts`](server/studio.ts) creates a draft with three starter shots, retrieves user-owned projects, updates only a shot's prompt/style, reorders all shots, and reports any stored generation-job rows.
-- **Persistence:** Drizzle ORM and MySQL are used through [`drizzle/schema.ts`](drizzle/schema.ts). Tables cover users, billing accounts, credit wallets and ledger entries, subscriptions, payments, processed Stripe events, video projects, shots, and generation-job status.
-- **Static assets:** Sample artwork is referenced through Manus-managed `/manus-storage/` paths. Those paths are served by the Manus platform and are not bundled as ordinary local image files; deployments outside Manus must migrate or replace the assets.
-
-### Request surfaces
-
-- `GET /api/health` — unauthenticated health response.
-- `GET /api/oauth/callback` — OAuth code exchange and session creation.
-- `/api/trpc` — application API. Main namespaces: `auth`, `billing`, and `studio`.
-- `POST /api/stripe/webhook` — signed Stripe event handler. It receives the raw request body before JSON parsing so Stripe signature verification uses the original bytes.
-
-The Web page route manifest is [`client/public/manus-routes.json`](client/public/manus-routes.json). Keep it aligned with actual page routes if new routes are added.
+- **Client:** React 19, TypeScript, Vite, TanStack Query, and tRPC. The main workspace, prompt-led draft creation, Brainstorm Lab, shot editor, plan selection, and billing history live in [`client/src/pages/Home.tsx`](client/src/pages/Home.tsx). Render consent/progress/export is in [`client/src/components/RenderPanel.tsx`](client/src/components/RenderPanel.tsx).
+- **Brainstorm Lab:** [`server/ideation.ts`](server/ideation.ts) and [`shared/viralFormats.ts`](shared/viralFormats.ts) provide topic/audience/goal ideation and source-linked short-form patterns. Patterns are guidance, not guarantees of virality or live trend statistics.
+- **Studio API:** [`server/studio.ts`](server/studio.ts) owns saved projects/shots, enforces style/duration limits, persists timing and final-edit settings, validates shot rebalancing, and locks changes while a render is active. [`shared/editing.ts`](shared/editing.ts) provides deterministic timing and caption-cue logic.
+- **Rendering:** [`server/rendering.ts`](server/rendering.ts) validates access, reserves and settles credits, persists render jobs/segments, coordinates provider interactions, and recovers expired worker leases. [`server/geminiVideo.ts`](server/geminiVideo.ts) is the server-only Google adapter. [`server/media.ts`](server/media.ts) normalizes video, cuts/crossfades scene groups, burns optional captions, loops/mixes audio, and assembles the final MP4.
+- **Billing:** [`server/billing.ts`](server/billing.ts) creates authenticated Checkout/Portal sessions and fulfills credits from signed, deduplicated Stripe events. [`shared/billing.ts`](shared/billing.ts) is the shared plan/pricing source of truth.
+- **Media delivery:** [`server/media.ts`](server/media.ts) assembles media; [`server/_core/index.ts`](server/_core/index.ts) exposes authenticated `/api/renderings/:jobId/media` delivery with Range support; [`server/storage.ts`](server/storage.ts) stores private generated files.
+- **Persistence:** [`drizzle/schema.ts`](drizzle/schema.ts) defines users, entitlements, wallets/ledger, Stripe history, projects/shots, render jobs, and render segments. Checked-in SQL and Drizzle snapshots live in `drizzle/` and `drizzle/meta/`.
+- **Operations:** [`Dockerfile`](Dockerfile) installs FFmpeg/FFprobe and DejaVu Sans for subtitles, builds the app, and starts the production server. The unauthenticated readiness route is `GET /api/health`.
 
 ## Requirements
 
-- Node.js 22 (the Docker image uses Node 22).
-- pnpm 10.18.0 (pinned by `packageManager` and the Dockerfile).
-- A MySQL database for application state.
-- A configured Manus OAuth environment for login.
-- Stripe test credentials and a webhook signing secret to exercise Checkout locally.
+- Node.js 22 and pnpm 10.18.0.
+- MySQL-compatible managed database.
+- Gemini API key with access to the configured video, TTS, music, and text models.
+- Stripe test/live credentials and an endpoint signing secret for the webhook mode being used.
+- Manus OAuth and storage services for the standard managed deployment.
+- FFmpeg and FFprobe for local production-like rendering; the Docker image installs them with DejaVu Sans for caption rendering.
 
 ## Local development
-
-From the repository root:
 
 ```bash
 corepack enable
 corepack prepare pnpm@10.18.0 --activate
 pnpm install --frozen-lockfile
+pnpm db:migrate
 pnpm dev
 ```
 
-The Express/Vite development server listens on `0.0.0.0` and uses `PORT` when set; otherwise it uses port `3000`. The Manus sandbox loads its managed project environment automatically. A standalone machine must provide the required database, OAuth, and Stripe configuration described below; without the Manus OAuth project settings, sign-in will not work.
+The Express/Vite development server listens on `0.0.0.0` and honors `PORT`, defaulting to `3000`. The managed Sandbox supplies project environment values. For a standalone machine, configure the environment below and use a compatible OAuth and storage implementation. Do not commit `.env` files or credentials.
 
-For a production-mode local run:
+Production-like local build:
 
 ```bash
+pnpm check
+pnpm test
 pnpm build
 pnpm start
 ```
 
-The server serves the compiled client from `dist/public`. Do not commit a `.env` file; `.env` and common local variants are ignored by Git.
+The production server serves the client bundle from `dist/public`; the build bundles the server to `dist/index.js`.
 
-## Environment configuration
+## Environment and secrets
 
-Use the Manus project configuration/managed integrations for deployed values. For local development, provide values through an untracked `.env` file or your shell environment. Never put real credentials in source, README examples, client code, or GitHub.
+In Manus WebDev, use managed project configuration/integrations. For a standalone environment, store these in the process environment or a local untracked `.env` file.
 
-| Variable | Used for | Notes |
-| --- | --- | --- |
-| `PORT` | HTTP listener | Optional; defaults to `3000`. |
-| `NODE_ENV` | Development/production behavior | `pnpm dev` sets development; `pnpm start` sets production. |
-| `DATABASE_URL` | Drizzle/MySQL connection | Required for database commands and persistent application features. |
-| `MANUS_PROJECT_ID` | OAuth application identity | Provided by the configured Manus project. |
-| `MANUS_OAUTH_API_URL` | Server-side OAuth code exchange and user lookup | Required for Manus login. |
-| `MANUS_OAUTH_PORTAL_URL` | Browser login portal URL | Public platform configuration; do not substitute a secret. |
-| `MANUS_JWT_SECRET` | Signs/verifies application session tokens | Server-only secret. |
-| `STRIPE_SECRET_KEY` | Server-side Stripe API calls | Use test-mode credentials in development. |
-| `STRIPE_WEBHOOK_SECRET` | Verifies Stripe webhook signatures | Use the signing secret for the webhook endpoint receiving the event. |
-| `VITE_STRIPE_PUBLISHABLE_KEY` | Stripe integration browser-safe key | Supplied by the managed Stripe integration; hosted Checkout itself is created server-side. |
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | HTTP listener; defaults to `3000`. |
+| `DATABASE_URL` | MySQL connection for user, billing, project, and render state. |
+| `GEMINI_API_KEY` | Server-only Google Gemini API key. Never expose it in browser code or logs. |
+| `STRIPE_SECRET_KEY` | Server-side Stripe Checkout/Portal API. |
+| `STRIPE_WEBHOOK_SECRET` | Verifies raw Stripe webhook requests. Configure separately for each endpoint/mode. |
+| `VITE_STRIPE_PUBLISHABLE_KEY` | Browser-safe key managed by the Stripe integration. |
+| `MANUS_PROJECT_ID`, `MANUS_OAUTH_API_URL`, `MANUS_OAUTH_PORTAL_URL`, `MANUS_JWT_SECRET` | Manus OAuth identity/session configuration. |
+| `MANUS_API_URL`, `MANUS_API_KEY` | Managed storage service credentials used by the storage adapter. |
 
-The application exposes only a small allowlist of public Manus configuration in [`server/_core/publicConfig.ts`](server/_core/publicConfig.ts). Do not serialize `process.env` or expose server-only keys to the browser.
+`GET /api/platform/config.js` exposes only an allowlisted subset of browser-safe project configuration. Never serialize the environment to the client.
 
-## Database and migrations
+## Database migrations
 
-Schema declarations are in `drizzle/schema.ts`; migration output is in `drizzle/` and tracked in `drizzle/meta/`.
+The schema uses reviewed, additive migrations. Apply pending checked-in migrations with:
 
 ```bash
-# Apply checked-in migrations (requires DATABASE_URL)
 pnpm db:migrate
+```
 
-# For a schema change: generate first, inspect the SQL, then apply it
+Generate a new migration, review its SQL and snapshot, then apply it:
+
+```bash
 pnpm exec drizzle-kit generate
 pnpm db:migrate
 ```
 
-`pnpm db:push` is also present and generates/applies schema changes in one command; prefer the two-step workflow above so generated SQL can be reviewed before applying it. Use additive, forward-compatible migrations where possible.
+`pnpm db:push` combines generation and application; prefer the reviewed two-step flow. In the managed WebDev project, development and production share the database. Migrations affect that shared database. Do not run destructive resets or drops against it.
 
-**Managed database caution:** In the Manus WebDev project, development and production share the managed database. Migration writes affect that shared database. Review generated SQL and coordinate schema changes carefully; do not use destructive reset/drop commands against managed data.
+## Stripe and credit fulfillment
 
-## Stripe billing and webhooks
+Stripe Checkout is created server-side. The app never grants access from the browser's success URL. The webhook route `POST /api/stripe/webhook` reads the exact raw body, verifies `stripe-signature`, and grants subscription/credit-pack credits only when a signed event confirms successful payment. Event IDs and credit-ledger source keys are unique to prevent duplicate grants on webhook retries. Pending, canceled, and completed purchases are retained in billing history.
 
-1. Configure the Stripe integration or provide test-mode `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` values in the runtime environment.
-2. Create a signed webhook endpoint that forwards to `POST /api/stripe/webhook`. For local Stripe CLI testing, for example:
-   ```bash
-   stripe listen --forward-to localhost:3000/api/stripe/webhook
-   ```
-   Set the signing secret printed by the CLI only in the local environment; do not commit it.
-3. The server verifies the `stripe-signature` against the exact raw request body. Invalid signatures are rejected.
-4. The authenticated client requests a server-created Checkout URL. Subscription and credit-pack metadata identify the account/product; the browser cannot set its own grant amount.
-5. Credit grants are applied server-side only after the verified Stripe event confirms successful payment. Webhook event IDs and credit-ledger source keys are deduplicated so Stripe retries do not grant credits twice. Open and canceled sessions are represented in billing history.
+Before a production launch, connect/claim the intended Stripe account, set live-mode credentials, register the production webhook URL and required events, and verify the account's delivery status. The currently configured project integration must not be assumed to be live merely because Checkout code is present.
 
-Checkout uses Stripe-hosted pages; the client returns to the app after success or cancellation. Subscription events also update the stored plan and subscription status. The current billing portal requires an existing linked Stripe customer.
+## Social export status
 
-For production payments, configure production Stripe credentials and webhook endpoint through the appropriate deployment integration, verify the endpoint's event subscriptions and delivery status, and test the complete purchase/refund/cancellation lifecycle before accepting customers. Do not use test credentials for live charges.
+The export panel plays the finished video, accepts an editable caption, downloads the authenticated MP4, and passes the actual file and caption to the device share sheet where supported. Its destination selector prepares a platform-specific checklist for TikTok, Instagram Reels, or YouTube Shorts; the file itself remains universal vertical 9:16, 720p H.264 MP4. It shows duration-fit and setup notes with source links, and treats TikTok's duration as account-specific. Direct publishing is deliberately not enabled: connecting accounts and uploading to Instagram, Facebook, TikTok, YouTube, X, or other feeds requires distinct OAuth scopes, developer applications, platform review/eligibility, and user authorization. The product does not post automatically.
 
-## Quality checks
+## Validation and known launch requirements
 
-Run these commands before submitting a change:
+Run the non-billable checks before shipping:
 
 ```bash
 pnpm check
@@ -164,23 +152,40 @@ pnpm test
 pnpm build
 ```
 
-`pnpm check` runs TypeScript without emitting files. `pnpm test` runs Vitest. `pnpm build` creates the client bundle and bundles the Express server into `dist/`.
+Do not start a real Gemini render as a setup test. A real render can consume paid provider usage even if a later assembly step fails. The provider's signed-in runtime credentials and account tier, live Stripe checkout/webhook delivery, and each social platform's developer authorization must be validated in the appropriate account environment before enabling those customer-facing flows.
+
+Deployment readiness also requires keeping the Web route manifest synchronized with source (`client/public/manus-routes.json`), providing the production database and storage service, and setting all server secrets at runtime. The Docker health path is `/api/health`. A verified source/model catalog and local FFmpeg integration test do not prove that the configured provider account has live generation access; conduct the first paid render only after reviewing consent and pricing. The project currently has automatic checkpoint publishing disabled; a saved checkpoint does not automatically go live.
 
 ## Build and deployment
 
-The repository includes a [`Dockerfile`](Dockerfile) that uses Node 22 and pnpm 10.18.0, installs from the frozen lockfile, builds the client/server, and starts `dist/index.js` on port `3000` (or the runtime-provided `PORT`). Configure the deployment health path as `/api/health` and provide all required runtime secrets and a persistent MySQL database. The database and Stripe credentials are runtime configuration; they are not needed to compile the application.
+Build the production image from the repository root:
 
-When deploying outside Manus, also replace or migrate the Manus-managed sample artwork paths and provide an OAuth implementation compatible with the server's session expectations. The app's current preview artwork URLs depend on the Manus storage route.
+```bash
+docker build -t reelcraft .
+docker run --rm -p 3000:3000 \
+  -e PORT=3000 \
+  -e DATABASE_URL='<configured-at-runtime>' \
+  -e GEMINI_API_KEY='<configured-at-runtime>' \
+  reelcraft
+```
+
+Provide remaining OAuth, Stripe, and storage variables through a secret manager; do not put real values in an image, command history, source, or Git. The container uses Node 22, pnpm 10.18.0, FFmpeg/FFprobe, and DejaVu Sans. Persistent records and media belong in MySQL and managed object storage, not the container filesystem. Configure the platform to check `/api/health`.
+
+For deployments outside Manus, replace the Manus-specific OAuth/session and storage adapters and migrate sample artwork from `/manus-storage/` paths. The managed platform owns the stable storage route and the official project Preview.
 
 ## Security and operational notes
 
-- Billing and project procedures require an authenticated session and scope database reads/writes to the current user.
-- Checkout return origins must match the browser request origin; never accept arbitrary return URLs from clients.
-- Webhook fulfillment must remain behind Stripe signature verification and idempotency handling.
-- Keep Stripe secret keys, webhook secrets, database URLs, and session secrets server-side and out of Git.
-- Avoid logging payment credentials or full secret environment values.
-- The generated billing catalog is centralized in `shared/billing.ts`; enforce new limits in server code as well as UI copy.
+- All project and billing procedures require an authenticated session and restrict records to the current user.
+- All Gemini calls run server-side. Render quotes and consent disclose approximate Google provider charges and transfer of prompts/scripts to Google; the user must confirm before render start.
+- Credit balances are reserved transactionally and settled/refunded idempotently.
+- Generated media is accessed through an authenticated owner check and is returned with `Cache-Control: private, no-store`.
+- Stripe webhook fulfillment remains behind signature verification and idempotency.
+- Keep `DATABASE_URL`, Gemini/Stripe secrets, OAuth session secrets, and storage credentials out of client bundles, logs, and Git.
+- A worker lease allows another application process to recover queued/running/assembling jobs after the original process stops. Do not scale worker concurrency without preserving the database lease and shared-storage assumptions.
 
-## Roadmap
+## Further reading
 
-See [`TODO.md`](TODO.md) for the outcome list. Major remaining work includes integrating actual video rendering, narration/voiceover and music generation; wiring generation-job creation and credit consumption to a worker/provider; and completing end-to-end media generation and export flows. The present storyboard and billing prototype should not be represented as a production media-rendering service until those pieces are implemented.
+- Product outcomes and remaining scope: [`TODO.md`](TODO.md)
+- Shared plans, credits, style catalog, and durations: [`shared/billing.ts`](shared/billing.ts)
+- Project routes: [`client/public/manus-routes.json`](client/public/manus-routes.json)
+- Official [Gemini video API documentation](https://ai.google.dev/gemini-api/docs/omni), [Gemini speech generation](https://ai.google.dev/gemini-api/docs/speech-generation), [Lyria music generation](https://ai.google.dev/gemini-api/docs/music-generation), and [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)

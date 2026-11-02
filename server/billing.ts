@@ -1,7 +1,7 @@
 import Stripe from "stripe";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { CREDIT_PACKS, FREE_TRIAL, MAX_VIDEO_SECONDS, PLANS, VISUAL_STYLES } from "@shared/billing";
+import { CREDIT_PACKS, FREE_TRIAL, GEMINI_MAX_ATTEMPTS_PER_SEGMENT, MAX_VIDEO_SECONDS, PLANS, VISUAL_STYLES, maximumRenderReservation, estimateGeminiProviderCostUsd, maxAffordableRenderDurationSeconds } from "@shared/billing";
 import { billingAccounts, billingPayments, creditTransactions, creditWallets, processedStripeEvents, subscriptions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { protectedProcedure, router } from "./_core/trpc";
@@ -82,13 +82,17 @@ export async function getGenerationAccess(userId: number) {
   const isPaid = account?.subscriptionStatus === "active";
   const trialActive = Boolean(account?.trialEndsAt && account.trialEndsAt.getTime() > Date.now());
   const paidBalance = wallets[0]?.paidBalance ?? 0;
+  const usableTrialBalance = trialActive ? wallets[0]?.trialBalance ?? 0 : 0;
+  const activePlan = isPaid && account?.plan !== "free" ? PLANS[account.plan as keyof typeof PLANS] : undefined;
+  const maxClipAttempts = isPaid || paidBalance > 0 ? GEMINI_MAX_ATTEMPTS_PER_SEGMENT : 1;
   const allowedStyles = VISUAL_STYLES.slice(0, isPaid ? VISUAL_STYLES.length : FREE_TRIAL.styleCount).map(style => style.id);
   return {
     isPaid,
     trialActive,
     hasPaidCredits: paidBalance > 0,
-    credits: isPaid || trialActive ? wallets[0]?.balance ?? 0 : paidBalance,
-    maxDurationSeconds: isPaid ? MAX_VIDEO_SECONDS : FREE_TRIAL.maxDurationSeconds,
+    credits: usableTrialBalance + paidBalance,
+    maxDurationSeconds: activePlan?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds,
+    maxClipAttempts,
     allowedStyles,
   };
 }
@@ -223,7 +227,11 @@ export const billingRouter = router({
     const walletRows = await db.select().from(creditWallets).where(eq(creditWallets.userId, ctx.user.id)).limit(1);
     const trialActive = Boolean(account?.trialEndsAt && account.trialEndsAt.getTime() > Date.now());
     const isPaid = account?.subscriptionStatus === "active";
-    const usableCredits = isPaid || trialActive ? walletRows[0]?.balance ?? 0 : walletRows[0]?.paidBalance ?? 0;
+    const usableCredits = (trialActive ? walletRows[0]?.trialBalance ?? 0 : 0) + (walletRows[0]?.paidBalance ?? 0);
+    const activePlan = isPaid && account?.plan !== "free" ? PLANS[account.plan as keyof typeof PLANS] : undefined;
+    const maxDurationSeconds = activePlan?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds;
+    const maxClipAttempts = isPaid || (walletRows[0]?.paidBalance ?? 0) > 0 ? GEMINI_MAX_ATTEMPTS_PER_SEGMENT : 1;
+    const maxRenderableDurationSeconds = maxAffordableRenderDurationSeconds(usableCredits, maxDurationSeconds, maxClipAttempts);
     const currentSubscription = await db.select().from(subscriptions)
       .where(and(eq(subscriptions.userId, ctx.user.id), eq(subscriptions.status, "active")))
       .orderBy(desc(subscriptions.updatedAt)).limit(1);
@@ -236,7 +244,9 @@ export const billingRouter = router({
       credits: usableCredits,
       trialCredits: trialActive && !isPaid ? Math.min(FREE_TRIAL.credits, walletRows[0]?.trialBalance ?? 0) : 0,
       styleLimit: isPaid ? VISUAL_STYLES.length : FREE_TRIAL.styleCount,
-      maxDurationSeconds: isPaid ? MAX_VIDEO_SECONDS : FREE_TRIAL.maxDurationSeconds,
+      maxDurationSeconds,
+      maxRenderableDurationSeconds,
+      maxClipAttempts,
       subscription: currentSubscription[0] ? {
         plan: currentSubscription[0].plan,
         status: currentSubscription[0].status,
@@ -256,17 +266,21 @@ export const billingRouter = router({
     const trialActive = Boolean(account?.trialEndsAt && account.trialEndsAt.getTime() > Date.now());
     const walletRows = await db.select().from(creditWallets).where(eq(creditWallets.userId, ctx.user.id)).limit(1);
     const paidBalance = walletRows[0]?.paidBalance ?? 0;
-    const credits = isPaid || trialActive ? walletRows[0]?.balance ?? 0 : paidBalance;
-    const maxDurationSeconds = isPaid ? MAX_VIDEO_SECONDS : FREE_TRIAL.maxDurationSeconds;
+    const credits = (trialActive ? walletRows[0]?.trialBalance ?? 0 : 0) + paidBalance;
+    const activePlan = isPaid && account?.plan !== "free" ? PLANS[account.plan as keyof typeof PLANS] : undefined;
+    const maxDurationSeconds = activePlan?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds;
+    const maxClipAttempts = isPaid || paidBalance > 0 ? GEMINI_MAX_ATTEMPTS_PER_SEGMENT : 1;
     const allowedStyles = VISUAL_STYLES.slice(0, isPaid ? VISUAL_STYLES.length : FREE_TRIAL.styleCount).map(style => style.id);
     const unavailableStyles = input.styleIds.filter(style => !allowedStyles.includes(style as typeof allowedStyles[number]));
-    const creditCost = Math.max(1, Math.ceil(input.durationSeconds / 60));
+    const creditCost = maximumRenderReservation(input.durationSeconds, maxClipAttempts);
     const reasons: string[] = [];
     if (!isPaid && !trialActive && paidBalance === 0) reasons.push("Your 7-day free trial has ended. Choose a plan or add paid credits to keep creating.");
     if (input.durationSeconds > maxDurationSeconds) reasons.push(`Your current access is limited to ${maxDurationSeconds}-second videos.`);
     if (unavailableStyles.length) reasons.push("One or more selected visual styles require a paid plan.");
-    if (credits < creditCost) reasons.push("You do not have enough generation credits for this video.");
-    return { allowed: reasons.length === 0, reasons, creditCost, credits, maxDurationSeconds, allowedStyles };
+    if (credits < creditCost) reasons.push(`This render needs up to ${creditCost} credits; your current balance is ${credits}.`);
+    return { allowed: reasons.length === 0, reasons, creditCost, credits, maxDurationSeconds, allowedStyles,
+      maxClipAttempts,
+      estimatedProviderCostUsd: estimateGeminiProviderCostUsd(input.durationSeconds, true, true, maxClipAttempts) };
   }),
   createCheckout: protectedProcedure.input(z.object({
     productType: z.enum(["subscription", "credit_pack"]),
