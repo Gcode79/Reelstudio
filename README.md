@@ -154,7 +154,7 @@ pnpm build
 
 Do not start a real Gemini render as a setup test. A real render can consume paid provider usage even if a later assembly step fails. The provider's signed-in runtime credentials and account tier, live Stripe checkout/webhook delivery, and each social platform's developer authorization must be validated in the appropriate account environment before enabling those customer-facing flows.
 
-Deployment readiness also requires keeping the Web route manifest synchronized with source (`client/public/manus-routes.json`), providing the production database and storage service, and setting all server secrets at runtime. The Docker health path is `/api/health`. A verified source/model catalog and local FFmpeg integration test do not prove that the configured provider account has live generation access; conduct the first paid render only after reviewing consent and pricing. The project currently has automatic checkpoint publishing disabled; a saved checkpoint does not automatically go live.
+Deployment readiness also requires keeping the Web route manifest synchronized with source (`client/public/manus-routes.json`), providing the production database and storage service, and setting all server secrets at runtime. The Docker health path is `/api/health`. A verified source/model catalog and local FFmpeg integration test do not prove that the configured provider account has live generation access; conduct the first paid render only after reviewing consent and pricing. Automatic checkpoint publishing is currently enabled for this project, so a checkpoint push may trigger a build/deployment. Verify completion in the Dashboard; a saved checkpoint alone is not evidence that the version is live.
 
 ## Build and deployment
 
