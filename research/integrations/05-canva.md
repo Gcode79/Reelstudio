@@ -1,0 +1,69 @@
+# Canva integration strategy: evidence notes for Reelcraft
+
+## Findings
+
+Canva’s integration strategy is a multi-sided creator ecosystem: it pulls source assets and data into Canva through native and third-party apps; pushes finished work through editor-level social publishing and storage destinations; enables embedded/API workflows for product builders; and distributes extensions through a curated public Apps Marketplace plus team-private apps. Canva describes APIs and app surfaces as mechanisms to create/sync designs, assets, comments, and workflows—not as a single universal video-creator integration. For Reelcraft, the pattern is to reduce friction at both ends of the creation loop (bring footage in, publish finished assets out), while keeping a separate, developer-facing integration surface.
+
+### Import and cloud storage
+
+Canva Help Center documents import from Facebook, Instagram, Google Drive, OneDrive, Dropbox, Box, HubSpot, SharePoint, and Acquia DAM/Widen. Connecting an account may require OAuth-like sign-in/permission and grants Canva access to selected content; users can revoke access in Settings. Google Drive, Dropbox, and OneDrive additionally support bulk import of multiple files and folders, preserving folder structure. The help page specifies limits of 300 items, 50 folders, and 10 nested containers per import; imported files count against Canva storage. This is a native in-product connector/file import, not evidence of ongoing bidirectional cloud synchronization. Existing imported files remain in Canva after disconnect, but new imports require reconnecting.
+
+Canva’s Google Drive integration can browse/import images and videos and save a completed design back to Drive, with file-type/size options. The broader Help Center describes one-at-a-time import for other services such as Box or SharePoint. The first-party Dropbox listing claims both importing and exporting designs to Dropbox. Treat cloud support as discrete native app/file handoffs rather than assuming continuously synced project files.
+
+Published storage quotas in the import help article: Free 5 GB; Pro 100 GB; Business 500 GB; Enterprise 1–5 TB; Teams 1 TB. These are media storage quotas as documented in that article, not connector-specific API quotas. Canva notes users currently cannot check remaining storage directly and Free users receive a notice at 80%.
+
+### Export and publishing
+
+There are at least two distinct outputs. First, ordinary export/download produces a file for use outside Canva. Second, Canva’s Share menu supports connected in-app publishing destinations. The Help Center explicitly says accounts can be connected and designs published or scheduled from the editor; the destinations documented include Instagram and Facebook (image/video, schedulable in Content Planner), YouTube (video/Shorts, immediate publish), and other destinations including X, LinkedIn, Pinterest, Tumblr, Meta Ads, TikTok Ads, Sprout Social and Hootsuite. Each destination controls its own formats, limits, permissions, and workflow, which Canva says can change. Thus do not characterize all “share” as direct posting, and do not assume a universally available publishing API.
+
+Concrete constraints: Canva documents YouTube publishing as immediate rather than scheduled, with Shorts up to 60 seconds and vertical 9:16. Instagram's cited limitation page lists JPG/MP4, MP4 up to 100 MB, duration 3–60 seconds, and up to 25 uploads per 24 hours per Instagram Business account. Facebook's cited limits include MP4 up to 250 MB. These are platform-specific limits stated by Canva and may be revised. Canva Education publishing is off by default and requires an administrator to enable it. Multiple connected accounts are available only on listed paid/education/nonprofit tiers and only for supported platforms; mobile direct-posting to Facebook/Instagram may be restricted to personal accounts. Kakao direct share is South Korea-only and requires the app installed.
+
+Canva also offers Content Planner scheduling/management; however each design can be scheduled to one social post at a time, and its help page notes multi-design documents are not currently supported for publishing to Content Planner. Sprout Social and Hootsuite are identified as integrations for scheduling/managing posts at scale. Meta account linking is a separate integration: users need Meta Business Manager admin access for the ad accounts they plan to sync; it enables Canva Grow's Learn/ad-data feature and direct ad publishing to Facebook/Instagram business pages. This is ad publishing and ad-account data sync, not evidence that Canva supplies native organic-video performance analytics for every social destination.
+
+### Collaboration and analytics
+
+Team sharing offers view, comment, or edit permissions for a whole team, selected people, or groups. Shared design collaboration is native Canva functionality, not an external file handoff. Help Center notes unique links are only available on paid plans; team sharing controls depend on team/workspace features.
+
+Design analytics in Canva UI cover visits and collaborator activity, and external traffic from public links, social media, and websites. Canva's help documentation says these metrics are available on Pro, Teams, Education, and Nonprofits (subject to the design being shared/viewed). Social-shared design insights may include impressions, clicks, reactions, and engagements; this should not be generalized to arbitrary connected social accounts or treated as a replacement for each network's analytics.
+
+A separate official REST endpoint exposes aggregated analytics for a design—unique viewers, total views, average view duration, and total view duration—but it is a preview API, requires the acting user to be a member of a Canva Enterprise organization and the `analytics` capability plus `design:content:read` scope, and is limited to 100 requests/minute/user. Critically, Canva says public apps using preview APIs will not pass app review. The endpoint is design-view analytics, not an analytics API for social post performance.
+
+### Developer APIs and app ecosystem
+
+Canva REST APIs are a public developer integration surface for a partner's own web app/platform. Canva documents creation and synchronization of assets, designs, and comments, plus embedding Canva in workflows. The export API creates an asynchronous export job and returns a downloadable file URL. Documented formats include PDF, JPG, PNG, GIF, PPTX, MP4, CSV and (for applicable design types) HTML bundles/standalone. It is therefore programmatic export/file handoff, not automatic direct posting to social. Canva exposes an OpenAPI description. Some API functions require a Canva subscription level that includes the function; current docs direct developers to confirm subscription/API access and do not provide a universal free-tier API allowance on the pages reviewed.
+
+Canva Developers SDK describes three surfaces: apps inside Canva, Canva for your platform (REST APIs/editor integration), and Canva for AI assistants. Public apps can be discoverable in the Apps Marketplace after Canva review. Private apps are team-only and require an Enterprise plan, with review controlled by team administrators. Public-app review has functional/design requirements and no stated average turnaround. Canva can require test credentials and a video demo. The submission checklist encourages free-to-use public apps as a recommendation, not as a requirement or a commitment that all marketplace apps are free. Canva states app translations for in-Canva apps are provided free as part of review/localization support.
+
+The marketplace functions as a distribution and discovery layer, not proof of any particular integration's depth or commercial terms. Example official listing: ChatGPT app can search Canva content and help create editable/shareable designs; its listing declares it can read and change design contents. The official app directory/help pages identify Canva-built apps (including Magic Media, D-ID AI Presenters, Murf AI, Soundraw, Flourish, Bynder, and Google Drive), while marketplace listings also feature third-party AI creative extensions. This substantiates partner/model-app ecosystem breadth, but not any specific underlying model vendor, API, price, or availability across regions/plans unless an individual listing says so.
+
+## Practical implication for Reelcraft
+
+A high-value Canva-compatible Reelcraft path would likely be a public Canva app or Canva-for-platform integration that places Reelcraft's short-video generation/use case at the point where users already assemble designs, with clear import of source media and a reliable MP4 export/file handoff. If integrating outward from Reelcraft, Canva's REST APIs offer an export-job-based way to retrieve a Canva design as MP4, plus design/assets/comments workflows, but social posting should be implemented as a separate integration or handoff rather than inferred from export. For publishing, Reelcraft should differentiate by giving creators a clear direct-post workflow, but plan network-specific permission, file, duration, and regional constraints and offer download/share-sheet as a fallback. Design-view analytics should not be marketed as social-channel analytics; those signals are distinct. Marketplace discovery offers reach, but public review, review-quality requirements, and the Enterprise-only private-app path affect go-to-market choices.
+
+## Evidence index
+
+1. [Upload media from cloud storage or apps](https://www.canva.com/help/import-media/) — Canva Help Center. Lists import account sources, account connection/access, bulk folder import links, storage quotas, and disconnect behavior.
+2. [Import from and save to Google Drive in Canva](https://www.canva.com/help/using-google-drive/) — Canva Help Center. Google Drive connection, supported media browse/import, and save-design-to-Drive workflow; also links the bulk import article.
+3. [Dropbox app listing](https://www.canva.com/apps/AAGc03JLW0o/dropbox) — Canva Apps Marketplace. Listing describes import to Canva and export designs to Dropbox.
+4. [Share on social media and messaging apps](https://www.canva.com/help/share-on-socials-and-messaging/) — Canva Help Center. Describes direct in-editor connected publishing/scheduling, destinations, platform variability and caveats.
+5. [Sharing on social media or apps limitations](https://www.canva.com/help/sharing-social-media-limitations/) — Canva Help Center. Platform file/duration/upload limits, YouTube Shorts and immediate publish constraints, Education admin caveats.
+6. [Connect your Meta account to Canva](https://www.canva.com/help/connect-meta-account/) — Canva Help Center. Meta permissions, ad-account sync, Learn and direct ad publishing workflow.
+7. [Share designs with your team](https://www.canva.com/help/team-sharing/) — Canva Help Center. Team/individual/group view/comment/edit permissions and paid-link caveats.
+8. [Viewing design analytics and insights](https://www.canva.com/help/view-design-insights/) — Canva Help Center. UI metrics, plan availability, social external-traffic engagement signals.
+9. [About Canva's REST APIs](https://www.canva.dev/docs/apps/rest-apis/) — Canva Developers. REST API purpose, asset/design/comment sync, OpenAPI description and preview limitations.
+10. [Exports API](https://www.canva.dev/docs/apps/rest-apis/reference/exports/) — Canva REST API reference. Supported export formats and asynchronous export-job model.
+11. [Get design analytics](https://www.canva.dev/docs/apps/rest-apis/reference/analytics/get-design-analytics/) — Canva REST API reference. Enterprise/capability/scope restrictions, preview status, metrics and rate limit.
+12. [Quickstart](https://www.canva.dev/docs/apps/quickstart/) — Canva Developers SDK. Three surfaces; public/private distribution; private app Enterprise caveat.
+13. [App review process](https://www.canva.dev/docs/apps/app-review-process/) — Canva Developers SDK. Public marketplace review vs team review, review outcomes and requirements.
+14. [Submission checklist](https://www.canva.dev/docs/apps/submission-checklist/) — Canva Developers SDK. Review checklist, marketplace listing, localization and free-use recommendation.
+15. [ChatGPT app listing](https://www.canva.com/apps/tc_chatgpt/chatgpt) — Canva Apps Marketplace. Example AI assistant integration and declared design permissions.
+16. [Connect apps to Canva](https://www.canva.com/help/connect-apps/) — Canva Help Center. Third-party app permissions, team-only app concept, Canva-created app examples and API overview.
+
+## Caveats and uncertainty
+
+- Canva and third-party platforms can change Share-menu destinations and workflows; verify live editor availability before relying on a destination.
+- Official help pages describe specific integrations and actions but do not establish that all integrations are available in every country, workspace, subscription, device, or account type.
+- The help center publishes import/storage and destination-specific limits noted above. No general, free Connect API request quota or general developer API price was established from the official pages reviewed. Do not infer one.
+- “Direct publishing” is substantiated for listed connected Share flows; it does not mean every destination supports video, scheduling, analytics, or identical functionality. File download/export and app/share-sheet handoff remain separate paths.
+- Canva's design analytics API is preview and Enterprise-only, so it is not a generally available public-marketplace capability today according to the cited docs.
+- The marketplace examples establish availability of app categories/listings, not a complete verified roster of partners or model providers, nor their commercial terms.

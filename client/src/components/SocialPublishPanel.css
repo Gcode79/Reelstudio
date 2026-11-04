@@ -376,3 +376,154 @@
 .social-export-preset-copy span { color: #a15a49; font-size: 9px; line-height: 1.45; }
 .social-export-preset-copy small { color: #978d81; font-size: 8px; line-height: 1.5; }
 @media (max-width: 560px) { .social-export-preset { grid-template-columns: 1fr; gap: 9px; } }
+
+
+.social-export-details {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.social-upload-title,
+.social-upload-kit {
+  grid-column: 1 / -1;
+  padding: 15px;
+  background: #fafbfc;
+  border: 1px solid #e4e7ec;
+  border-radius: 12px;
+}
+
+.social-upload-title label {
+  display: block;
+  margin-bottom: 7px;
+  color: #303541;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.social-upload-title input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  color: #202127;
+  background: #fff;
+  border: 1px solid #d9dde4;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.social-upload-title small,
+.social-upload-kit > small {
+  display: block;
+  margin-top: 8px;
+  color: #697386;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.social-kit-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.social-kit-heading h3 { margin: 0; font-size: 15px; }
+.social-kit-heading p { margin: 5px 0 0; color: #616777; font-size: 12px; line-height: 1.45; }
+.social-kit-heading > span { flex: 0 0 auto; padding: 5px 8px; color: #315b48; background: #eaf4ee; border-radius: 999px; font-size: 10px; font-weight: 750; }
+.social-kit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.social-kit-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 11px;
+  color: #323742;
+  background: #fff;
+  border: 1px solid #d9dde4;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.social-kit-button:hover:not(:disabled) { background: #f1f3f6; }
+.social-kit-button:disabled { color: #8b9099; background: #f5f6f8; cursor: not-allowed; }
+.social-kit-button:focus-visible,
+.social-upload-title input:focus-visible { outline: 3px solid #6688d3; outline-offset: 2px; }
+
+@media (max-width: 680px) {
+  .social-publish-footer { flex-wrap: wrap; gap: 8px; padding-bottom: calc(17px + env(safe-area-inset-bottom)); }
+  .social-publish-footer > * { flex: 1 1 auto; justify-content: center; }
+  .social-kit-actions > * { flex: 1 1 calc(50% - 8px); }
+}
+
+html.dark .social-publish-panel {
+  color: #f2efe9;
+  background: #191b20;
+  border-color: #363a43;
+}
+
+html.dark .social-publish-header,
+html.dark .social-publish-footer { border-color: #343841; }
+html.dark .social-publish-eyebrow,
+html.dark .social-publish-intro,
+html.dark .social-review-disclaimer,
+html.dark .social-readiness-note,
+html.dark .social-final-note,
+html.dark .social-section-heading > span,
+html.dark .social-media-meta span,
+html.dark .social-kit-heading p,
+html.dark .social-upload-title small,
+html.dark .social-upload-kit > small { color: #a9aeb8; }
+html.dark .social-publish-close { color: #e0ddd6; background: #2a2d34; }
+html.dark .social-media-review { background: #22252b; border-color: #383c45; }
+html.dark .social-platform-card { background: #202329; border-color: #3a3e47; }
+html.dark .social-platform-card.is-selected { background: #262b35; border-color: #687da7; }
+html.dark .social-platform-card.is-blocked { background: #24262b; }
+html.dark .social-platform-name,
+html.dark .social-upload-title label,
+html.dark .social-caption-section h3,
+html.dark .social-section-heading h3,
+html.dark .social-kit-heading h3 { color: #f1eee8; }
+html.dark .social-destination-name,
+html.dark .social-capability { color: #b9bec7; }
+html.dark .social-platform-status,
+html.dark .social-publish-error { color: #f09a92; }
+html.dark .social-platform-status.is-ready { color: #9cd4b5; }
+html.dark .social-platform-status.is-warning { color: #e8bd7e; }
+html.dark .social-source-links a { color: #a7c2fa; }
+html.dark .social-fit-dot { box-shadow: 0 0 0 3px #20342a; }
+html.dark .social-fit-dot.is-warning { box-shadow: 0 0 0 3px #403323; }
+html.dark .social-export-preset { background: #24252a; border-color: #484039; }
+html.dark .social-export-preset > label,
+html.dark .social-export-preset-copy small { color: #aaa095; }
+html.dark .social-export-preset-copy strong { color: #e7e1d7; }
+html.dark .social-export-preset-copy span { color: #eda38d; }
+html.dark .social-export-preset select,
+html.dark .social-caption-section textarea,
+html.dark .social-upload-title input { color: #f1eee8; background: #17191d; border-color: #41454f; color-scheme: dark; }
+html.dark .social-upload-title input::placeholder,
+html.dark .social-caption-section textarea::placeholder { color: #a9aeb8; }
+html.dark .social-export-preset select:focus-visible { outline: 3px solid #6688d3; outline-offset: 2px; }
+html.dark .social-upload-title,
+html.dark .social-upload-kit,
+html.dark .social-final-review { background: #202329; border-color: #3a3e47; }
+html.dark .social-review-check { color: #e8e4dc; }
+html.dark .social-kit-button,
+html.dark .social-secondary-button { color: #e8e4dc; background: #292c33; border-color: #484c55; }
+html.dark .social-kit-button:hover:not(:disabled),
+html.dark .social-secondary-button:hover { background: #343842; }
+html.dark .social-kit-button:disabled,
+html.dark .social-download-link[aria-disabled="true"] { color: #a9aeb8; background: #25272d; }
+html.dark .social-kit-heading > span { color: #b6e0c5; background: #20342a; }
+html.dark .social-confirm-button { background: #314d89; border-color: #526da6; }
+html.dark .social-confirm-button:disabled { color: #a9aeb8; background: #353840; border-color: #353840; }

@@ -1,1 +1,97 @@
 .idea-lab{--il-ink:#24302e;--il-muted:#77817e;--il-line:#e7e9e3;--il-accent:#c75e43;max-width:1160px;margin:0 auto;padding:38px 34px 48px;color:var(--il-ink);font-family:inherit}.il-hero{display:flex;align-items:center;gap:22px;position:relative;padding:12px 0 34px}.il-orb,.il-empty-icon{display:grid;place-items:center;flex:none;width:58px;height:58px;border-radius:19px;background:#fae9df;color:var(--il-accent)}.il-kicker{font-size:10px;letter-spacing:.15em;font-weight:800;color:#a26450;margin:0 0 8px}.il-hero h1{font-size:clamp(32px,4vw,47px);letter-spacing:-.045em;line-height:1.05;margin:0}.il-hero h1 em{font-family:Georgia,serif;font-weight:500;color:var(--il-accent)}.il-intro{max-width:550px;color:#737c79;font-size:14px;line-height:1.6;margin:11px 0 0}.il-badge{margin-left:auto;align-self:flex-start;padding:9px 12px;border:1px solid var(--il-line);border-radius:99px;color:#777f7c;font-size:9px;letter-spacing:.09em;font-weight:800;display:flex;gap:7px;align-items:center;white-space:nowrap}.il-layout{display:grid;grid-template-columns:minmax(280px,.78fr) minmax(0,1.22fr);gap:22px;align-items:start}.il-form,.il-results{border:1px solid var(--il-line);border-radius:18px;background:#fff}.il-form{padding:24px;box-shadow:0 12px 32px #25362c08}.il-section-title{display:flex;align-items:flex-start;gap:13px;margin-bottom:23px}.il-section-title>span{display:grid;place-items:center;width:30px;height:30px;border-radius:10px;background:#f7f4ef;color:#a8644d;font-size:11px;font-weight:800}.il-section-title h2,.il-results-heading h2,.il-empty h2{margin:0;font-size:18px;letter-spacing:-.025em}.il-section-title p{margin:5px 0 0;color:var(--il-muted);font-size:12px}.il-form label{display:block;margin:16px 0 7px;font-weight:700;font-size:11px;color:#46514e}.il-form input,.il-form select{box-sizing:border-box;width:100%;min-height:43px;padding:10px 12px;border:1px solid #e4e7e1;border-radius:9px;background:#fcfcfa;color:var(--il-ink);font:inherit;font-size:12px;outline:none;transition:border-color .16s,box-shadow .16s}.il-form input:focus,.il-form select:focus{border-color:#bd7862;box-shadow:0 0 0 3px #c75e4318}.il-form input::placeholder{color:#a5aaa6}.il-submit{width:100%;display:flex;justify-content:center;align-items:center;gap:9px;margin-top:22px;border:0;border-radius:10px;padding:13px;background:#273b36;color:#fff;font:inherit;font-size:12px;font-weight:750;cursor:pointer;transition:background .16s,transform .16s}.il-submit:hover:not(:disabled){background:#354e47;transform:translateY(-1px)}.il-submit:disabled{opacity:.68;cursor:wait}.il-privacy{font-size:10px;text-align:center;color:#929a96;margin:11px 0 0}.il-results{min-height:420px;padding:23px;background:#fbfbf9}.il-empty{min-height:370px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}.il-empty-icon{width:54px;height:54px;margin-bottom:18px}.il-empty h2{font-size:19px}.il-empty p{max-width:320px;color:var(--il-muted);font-size:12px;line-height:1.6}.il-empty>span{font-size:10px;color:#a06a55;margin-top:10px}.il-idea-list{display:grid;gap:13px}.il-results-heading{display:flex;align-items:end;justify-content:space-between;padding:0 2px 7px}.il-results-heading h2{font-size:21px}.il-results-heading>span{font-size:10px;color:var(--il-muted);border:1px solid var(--il-line);background:#fff;border-radius:99px;padding:6px 9px}.il-idea-card{padding:17px 18px 14px;border:1px solid var(--il-line);border-radius:13px;background:white}.il-card-top{display:flex;justify-content:space-between;align-items:center}.il-card-index{font-size:10px;font-weight:800;color:#b16b54}.il-style-tag{font-size:9px;font-weight:700;border-radius:99px;padding:5px 8px;background:#f4f2ec;color:#696e68;text-transform:capitalize}.il-idea-card h3{font-size:16px;letter-spacing:-.02em;margin:9px 0 13px}.il-detail>span,.il-payoff>span{font-size:8px;font-weight:850;letter-spacing:.13em;color:#959d98}.il-detail p,.il-payoff p{font-size:11px;line-height:1.55;color:#4d5854;margin:5px 0 12px}.il-detail ol{margin:7px 0 13px;padding-left:18px;display:grid;gap:5px}.il-detail li{padding-left:2px;font-size:11px;line-height:1.45;color:#4d5854}.il-payoff{padding:9px 11px;border-radius:8px;background:#f8f4ed;margin:0 0 11px}.il-payoff p{margin:4px 0 0}.il-format{display:flex;align-items:center;gap:6px;border-top:1px solid #f0f1ed;padding-top:11px;color:#62726b;font-size:10px}.il-format svg{color:#5d8c6e}.il-duration{margin-left:auto;color:#89918d}.il-use{display:flex;align-items:center;gap:6px;margin-top:12px;padding:7px 10px;border:1px solid #e4e7e1;border-radius:7px;background:#fff;color:#344942;font:inherit;font-size:10px;font-weight:700;cursor:pointer}.il-use:hover{background:#f4f7f3}.il-error{padding:12px 14px;background:#fff0ed;color:#8c392f;border:1px solid #f1cbc3;border-radius:9px;font-size:12px}.il-evidence{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;border-top:1px solid var(--il-line);margin-top:23px;padding-top:18px}.il-evidence strong{font-size:11px}.il-evidence p{max-width:430px;margin:5px 0;color:var(--il-muted);font-size:10px;line-height:1.55}.il-evidence nav{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px 14px}.il-evidence a{display:flex;align-items:center;gap:3px;color:#8e5e4c;font-size:10px;text-decoration:underline;text-underline-offset:3px}.il-evidence a:hover{color:#583b30}.il-spin{animation:il-spin 1s linear infinite}@keyframes il-spin{to{transform:rotate(360deg)}}@media(max-width:760px){.idea-lab{padding:26px 18px 36px}.il-layout{grid-template-columns:1fr}.il-results{min-height:300px}.il-empty{min-height:255px}.il-evidence{flex-direction:column;gap:10px}.il-evidence nav{justify-content:flex-start}.il-badge{display:none}}@media(max-width:430px){.idea-lab{padding:20px 13px 30px}.il-hero{gap:13px}.il-orb{width:46px;height:46px;border-radius:15px}.il-intro{font-size:12px}.il-form,.il-results{padding:17px}.il-idea-card{padding:14px}.il-results-heading h2{font-size:18px}}@media(prefers-reduced-motion:reduce){.il-spin{animation-duration:2s}.il-submit{transition:none}}
+
+/* Keep the existing light workshop intact; follow the app's dark theme tokens. */
+html.dark .idea-lab {
+  --il-ink: var(--ink);
+  --il-muted: var(--muted-ink);
+  --il-line: var(--line);
+  --il-accent: var(--coral);
+}
+
+html.dark .idea-lab .il-hero h1,
+html.dark .idea-lab .il-section-title h2,
+html.dark .idea-lab .il-results-heading h2,
+html.dark .idea-lab .il-empty h2,
+html.dark .idea-lab .il-idea-card h3,
+html.dark .idea-lab .il-evidence strong { color: var(--ink); }
+
+html.dark .idea-lab .il-intro,
+html.dark .idea-lab .il-form label,
+html.dark .idea-lab .il-detail p,
+html.dark .idea-lab .il-detail li,
+html.dark .idea-lab .il-payoff p,
+html.dark .idea-lab .il-format { color: var(--ink-soft); }
+
+html.dark .idea-lab .il-badge,
+html.dark .idea-lab .il-privacy,
+html.dark .idea-lab .il-detail > span,
+html.dark .idea-lab .il-payoff > span,
+html.dark .idea-lab .il-duration,
+html.dark .idea-lab .il-form input::placeholder { color: var(--muted-ink); }
+
+html.dark .idea-lab .il-form,
+html.dark .idea-lab .il-results,
+html.dark .idea-lab .il-idea-card,
+html.dark .idea-lab .il-results-heading > span,
+html.dark .idea-lab .il-use {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+html.dark .idea-lab .il-form input,
+html.dark .idea-lab .il-form select {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--panel) 86%, black);
+  border-color: var(--line);
+  color-scheme: dark;
+}
+
+html.dark .idea-lab .il-form input:focus,
+html.dark .idea-lab .il-form select:focus {
+  border-color: var(--coral);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--coral) 18%, transparent);
+}
+
+html.dark .idea-lab .il-orb,
+html.dark .idea-lab .il-empty-icon,
+html.dark .idea-lab .il-section-title > span {
+  color: var(--coral);
+  background: color-mix(in srgb, var(--panel), var(--coral) 12%);
+}
+
+html.dark .idea-lab .il-kicker,
+html.dark .idea-lab .il-card-index,
+html.dark .idea-lab .il-empty > span,
+html.dark .idea-lab .il-format svg,
+html.dark .idea-lab .il-evidence a { color: var(--coral); }
+
+html.dark .idea-lab .il-style-tag,
+html.dark .idea-lab .il-payoff {
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--panel) 92%, var(--ink));
+}
+
+html.dark .idea-lab .il-format { border-color: var(--line); }
+html.dark .idea-lab .il-use { color: var(--ink); }
+html.dark .idea-lab .il-use:hover {
+  background: color-mix(in srgb, var(--panel), var(--coral) 10%);
+}
+
+html.dark .idea-lab .il-submit {
+  color: var(--panel);
+  background: var(--ink);
+}
+html.dark .idea-lab .il-submit:hover:not(:disabled) { background: var(--ink-soft); }
+html.dark .idea-lab .il-evidence a:hover { color: var(--ink); }
+html.dark .idea-lab .il-use:focus-visible,
+html.dark .idea-lab .il-submit:focus-visible,
+html.dark .idea-lab .il-evidence a:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--coral) 65%, transparent);
+  outline-offset: 2px;
+}
+
+html.dark .idea-lab .il-error {
+  color: var(--coral);
+  background: color-mix(in srgb, var(--panel), var(--coral) 10%);
+  border-color: color-mix(in srgb, var(--line), var(--coral) 40%);
+}

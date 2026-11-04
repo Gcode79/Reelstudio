@@ -780,3 +780,112 @@ h1 em { font-style: normal; color: var(--coral); }
   .editor-settings-footer { align-items: flex-start; }
   .scene-duration-footer { align-items: flex-start; flex-direction: column; }
 }
+
+/* Reelcraft theme tokens: dark is the default; light remains a first-class alternative. */
+:root {
+  --paper: #171719; --paper-deep: #202023; --ink: #eee9e2; --ink-soft: #c8c0b7;
+  --muted-ink: #a39a90; --coral: #f05d5e; --coral-deep: #fa7776; --coral-pale: #3a292a;
+  --gold: #f3b448; --line: #39383a; --panel: #222225; --green: #74b78e;
+  color-scheme: dark;
+}
+:root:not(.dark) {
+  --paper: #fffaf0; --paper-deep: #f7f0e3; --ink: #302d2a; --ink-soft: #58524c;
+  --muted-ink: #766f68; --coral-pale: #fff0e9; --line: #eae3d7; --panel: #fffdf8;
+  color-scheme: light;
+}
+.dark body,.dark .app-shell,.dark .main-panel { background:var(--paper); color:var(--ink); }
+.dark .sidebar { background:#1d1d20; border-color:var(--line); }
+.dark .brand-name,.dark .workspace-label strong,.dark .profile-copy strong,.dark .topbar-left strong,
+.dark h1,.dark .composer-heading h2,.dark .section-heading h2,.dark .editor-title h1,
+.dark .shot-inspector h2,.dark .editor-settings-heading h2 { color:var(--ink); }
+.dark .workspace-switcher,.dark .profile-row,.dark .topbar,.dark .credits-pill,.dark .composer-card,
+.dark .project-card,.dark .shot-inspector,.dark .shot-edit-card,.dark .editor-settings-panel,
+.dark .render-console,.dark .billing-summary-card,.dark .plan-card,.dark .idea-login-card,
+.dark .empty-editor,.dark .loading-panel,.dark .editor-sound-row,.dark .studio-dashboard .studio-dash-work {
+  background:var(--panel); border-color:var(--line); color:var(--ink);
+}
+.dark .topbar { background:rgba(27,27,30,.9); }
+.dark .nav-item { color:#b6ada3; }
+.dark .nav-item:hover { background:#2a292b; color:var(--ink); }
+.dark .nav-item.nav-active { color:#ff8a87; background:#352627; }
+.dark .nav-item.nav-active>svg,.dark .text-action { color:#ff8582; }
+.dark .trial-card { background:linear-gradient(150deg,#292628,#252326); border-color:#494044; }
+.dark .trial-days,.dark .duration-option,.dark .style-chip,.dark .sound-toggle,.dark .button-outline,
+.dark .credits-pill,.dark .week-pill,.dark .notice-neutral,.dark .notice-warm { background:#29282a; border-color:var(--line); color:var(--ink-soft); }
+.dark .trial-credits span,.dark .trial-facts,.dark .trial-card p,.dark .welcome-sub,.dark .composer-heading p,
+.dark .project-card-meta span,.dark .section-heading .eyebrow,.dark .composer-footnote,
+.dark .script-entry-meta,.dark .option-caption,.dark .editor-titlebar,.dark .shot-timeline-copy small,
+.dark .scene-duration-footer,.dark .editor-settings-footer,.dark .billing-summary-card small { color:#aaa198; }
+.dark .script-entry { background:var(--panel); border-color:var(--line); color:var(--ink); }
+.dark .script-entry-heading label { color:var(--ink); }
+.dark .story-prompt,.dark .narration-script-input,.dark .shot-prompt-input,.dark input,.dark select,
+.dark textarea,.dark .shot-style-select,.dark .scene-duration-control input,.dark .editor-setting-select select {
+  background:#19191b; border-color:#454347; color:var(--ink);
+}
+.dark .story-prompt::placeholder,.dark textarea::placeholder,.dark input::placeholder { color:#89817a; }
+.dark .composer-options,.dark .sound-settings-grid,.dark .project-card-meta,.dark .section-heading,
+.dark .editor-settings-footer,.dark .scene-duration-footer { border-color:#39383a; }
+.dark .duration-option.selected,.dark .style-chip-active { background:#3a292a; border-color:#8a4948; color:#ff9290; }
+.dark .duration-option.option-locked,.dark .style-chip-locked { background:#252427; color:#817a75; }
+.dark .plan-perks,.dark .billing-summary-card,.dark .billing-payment-row,.dark .billing-payment-list,
+.dark .sound-settings,.dark .shot-timeline-card,.dark .timeline-header,.dark .shot-edit-footer { border-color:var(--line); }
+.dark .plan-card,.dark .render-console,.dark .project-grid { color:var(--ink); }
+.dark .mobile-scrim { background:rgba(0,0,0,.7); }
+.dark .theme-toggle { border-color:var(--line); color:var(--ink); background:#252427; }
+.brand-mark-image { display:block; width:36px; height:36px; object-fit:contain; flex:none; }
+.theme-toggle { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:36px; padding:0 10px; border:1px solid var(--line); border-radius:9px; color:var(--ink); background:var(--panel); font-size:10px; font-weight:700; }
+.theme-toggle:hover { border-color:var(--coral); }
+.theme-toggle:focus-visible { outline:3px solid rgba(240,93,94,.55); outline-offset:2px; }
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition-duration:.01ms!important; animation-duration:.01ms!important; animation-iteration-count:1!important; } }
+
+/* Render review and recovery use the same Cel Lab surfaces as the workspace. */
+.render-recovery { margin: 14px 0; }
+.render-recovery .render-message { align-items: flex-start; }
+.render-recovery .render-message > svg { flex: none; margin-top: 2px; }
+.render-recovery p { margin: 6px 0 0; }
+.render-recovery-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 12px; }
+.render-recovery-actions button { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; }
+.render-confirm-dialog[data-slot="dialog-content"] { display: block; max-height: calc(100dvh - 36px); overflow-y: auto; width: min(450px, calc(100% - 36px)); }
+.render-confirm-dialog .workflow-journey { padding-bottom: 12px; }
+.render-confirm-actions button { min-height: 44px; }
+.render-confirm-dialog .render-approval { font-size: 12px; }
+.render-confirm-dialog .render-approval input { min-width: 18px; height: 18px; }
+.dark .render-console, .dark .render-confirm-dialog { background: var(--panel); color: var(--ink); border-color: var(--line); }
+.dark .render-console-heading h2, .dark .render-summary-grid strong,
+.dark .render-ready-row > div strong, .dark .render-confirm-dialog h3,
+.dark .render-confirm-estimate strong { color: var(--ink); }
+.dark .render-console-heading p:not(.eyebrow), .dark .render-summary-grid small,
+.dark .render-ready-row > div span, .dark .render-progress-details,
+.dark .render-disclaimer, .dark .render-confirm-dialog > p:not(.eyebrow),
+.dark .render-confirm-estimate span { color: var(--muted-ink); }
+.dark .render-console-heading .eyebrow, .dark .render-confirm-dialog .eyebrow,
+.dark .render-progress-head strong, .dark .render-resume-link { color: var(--coral-deep); }
+.dark .render-console-icon, .dark .render-confirm-symbol { background: var(--coral-pale); color: var(--coral-deep); }
+.dark .render-summary-grid > div, .dark .render-ready-row, .dark .render-progress,
+.dark .render-confirm-estimate, .dark .render-placeholder, .dark .render-message { background: var(--paper-deep); border-color: var(--line); color: var(--ink-soft); }
+.dark .render-summary-grid span { color: var(--muted-ink); }
+.dark .render-progress-head, .dark .render-approval { color: var(--ink-soft); }
+.dark .render-progress-track { background: var(--line); }
+.dark .render-progress-track span { background: var(--coral); }
+.dark .render-message-error, .dark .render-blocked { background: var(--coral-pale); color: #ffc1b4; border-color: #78504c; }
+.dark .render-blocked-hint { color: #d9ada1; }
+.dark .render-confirm-note { background: #2e2826; border-color: #be8d72; color: var(--ink-soft) !important; }
+.dark .render-state-complete { background: #25392d; color: #a0ddb6; }
+.dark .render-result-meta { color: #a0ddb6; }
+.dark .idea-login-card h1, .dark .saved-script-view p { color: var(--ink); }
+.dark .saved-script-view { background: var(--paper-deep); border-color: var(--line); }
+.dark .saved-script-view summary, .dark .idea-login-card p:not(.eyebrow), .dark .idea-login-card small { color: var(--muted-ink); }
+@media (max-width: 760px) {
+  .render-console-heading p:not(.eyebrow), .render-summary-grid strong,
+  .render-summary-grid small, .render-message, .render-placeholder,
+  .render-blocked ul, .render-ready-row > div span, .render-progress-head,
+  .render-progress-details, .render-result-meta, .render-confirm-dialog > p:not(.eyebrow),
+  .render-confirm-estimate span, .render-approval { font-size: 13px; }
+  .render-summary-grid span, .render-disclaimer { font-size: 12px; }
+  .render-recovery-actions > button { flex: 1 1 180px; justify-content: center; }
+  .render-confirm-actions { flex-wrap: wrap; }
+  .render-confirm-actions > button { flex: 1 1 150px; font-size: 13px; }
+  .render-result-meta { flex-wrap: wrap; }
+  .render-result-actions { width: 100%; flex-wrap: wrap; }
+  .render-result-actions > a, .render-result-actions > button { min-height: 44px; font-size: 13px !important; flex: 1; justify-content: center; }
+}

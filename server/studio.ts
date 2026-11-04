@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { MAX_VIDEO_SECONDS, MUSIC_STYLES, NARRATION_VOICES, VISUAL_STYLES, estimateNarrationDurationSeconds } from "@shared/billing";
@@ -22,6 +22,17 @@ async function requireStyle(userId: number, styleId: string) {
 }
 
 export const studioRouter = router({
+  dashboardStats: protectedProcedure.query(async ({ ctx }) => {
+    const db = await getDb();
+    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "The project database is unavailable." });
+    const [projectRows, activeRows] = await Promise.all([
+      db.select({ total: sql<number>`count(*)`, drafts: sql<number>`sum(case when ${videoProjects.status} = 'draft' then 1 else 0 end)` })
+        .from(videoProjects).where(eq(videoProjects.userId, ctx.user.id)),
+      db.select({ total: sql<number>`count(*)` }).from(generationJobs)
+        .where(and(eq(generationJobs.userId, ctx.user.id), inArray(generationJobs.status, ["queued", "running", "assembling"]))),
+    ]);
+    return { total: Number(projectRows[0]?.total ?? 0), drafts: Number(projectRows[0]?.drafts ?? 0), activeRenders: Number(activeRows[0]?.total ?? 0) };
+  }),
   listProjects: protectedProcedure.query(async ({ ctx }) => {
     const db = await getDb();
     if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "The project database is unavailable." });

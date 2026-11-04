@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown, ArrowLeft, ArrowUp, AudioLines, Captions, Check, CheckCircle2, ChevronDown, ChevronRight,
   CircleHelp, Clapperboard, Clock3, CreditCard, Film, History, LockKeyhole, LogOut, Menu,
-  Lightbulb, Music2, Plus, ShieldCheck, Sparkles, Wand2, X,
+  Lightbulb, Music2, Plus, ShieldCheck, Sparkles, Wand2, X, Sun, Moon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { startLogin } from "@/const";
@@ -13,6 +13,9 @@ import { rebalanceShotDurations } from "@shared/editing";
 import IdeaLab, { type IdeaLabIdea } from "@/components/IdeaLab";
 import { RenderPanel } from "@/components/RenderPanel";
 import { estimateNarrationDurationSeconds, MUSIC_STYLES, NARRATION_VOICES } from "@shared/billing";
+import { DashboardOverview } from "@/components/DashboardOverview";
+import { useTheme } from "@/contexts/ThemeContext";
+import { WorkflowJourney } from "@/components/WorkflowJourney";
 
 const thumbnails = {
   "3d-toon": "/manus-storage/async-images/XLjRxJad2m4GnHeUeYRTZz/image-1.webp",
@@ -67,6 +70,7 @@ export default function Home() {
   const [editorSettingsDraft, setEditorSettingsDraft] = useState<EditorSettingsDraft | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
   const urlState = useMemo(() => new URLSearchParams(window.location.search).get("checkout"), []);
+  const { theme, toggleTheme } = useTheme();
   const utils = trpc.useUtils();
 
   const summary = trpc.billing.summary.useQuery(undefined, {
@@ -79,6 +83,7 @@ export default function Home() {
     enabled: isAuthenticated,
     retry: false,
   });
+  const dashboardStats = trpc.studio.dashboardStats.useQuery(undefined, { enabled: isAuthenticated && view === "studio", retry: false, refetchInterval: 12000, refetchOnWindowFocus: true });
   const project = trpc.studio.getProject.useQuery(
     { projectId: selectedProjectId ?? 0 },
     { enabled: isAuthenticated && view === "editor" && Boolean(selectedProjectId), retry: false },
@@ -199,7 +204,7 @@ export default function Home() {
   const timingDraftDirty = Boolean(durationEdit && shots.find(shot => shot.id === durationEdit.shotId)?.durationSeconds !== durationEdit.seconds);
   const editorSaving = updateShot.isPending || reorderShots.isPending || setShotDuration.isPending || updateEditSettings.isPending;
   const editorHasUnsavedChanges = shotDraftDirty || timingDraftDirty || editSettingsDirty;
-  const currentCredits = account?.credits ?? (isAuthenticated ? 0 : FREE_TRIAL.credits);
+  const currentCredits = account?.credits;
   const scriptWordCount = narrationScript.trim().split(/\s+/).filter(Boolean).length;
   const scriptDurationSeconds = narrationEnabled && scriptWordCount ? estimateNarrationDurationSeconds(narrationScript) : 0;
   const currentCreditAllowance = account?.isPaid && PLANS[account.plan as PlanKey] ? PLANS[account.plan as PlanKey].credits : FREE_TRIAL.credits;
@@ -217,6 +222,15 @@ export default function Home() {
   function changeView(nextView: View) {
     setView(nextView);
     setMobileNavOpen(false);
+  }
+
+  function startFromDashboard() {
+    changeView("studio");
+    window.setTimeout(() => {
+      const promptField = document.getElementById("story-prompt") as HTMLTextAreaElement | null;
+      promptField?.scrollIntoView({ behavior: "smooth", block: "center" });
+      promptField?.focus({ preventScroll: true });
+    }, 120);
   }
 
   function handleCreateDraft() {
@@ -318,7 +332,7 @@ export default function Home() {
       {mobileNavOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMobileNavOpen(false)} />}
       <aside className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}>
         <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true"><span /><span /><span /><i /></div>
+          <img className="brand-mark-image" src="/brand/reelcraft-mark.svg" alt="" width="36" height="36" />
           <div><div className="brand-name">reelcraft</div><div className="brand-caption">AI VIDEO STUDIO</div></div>
           <button className="icon-button mobile-close" aria-label="Close menu" onClick={() => setMobileNavOpen(false)}><X size={17} /></button>
         </div>
@@ -339,11 +353,12 @@ export default function Home() {
         </nav>
 
         <div className="trial-card">
-          <div className="trial-card-top"><span className="trial-spark"><Sparkles size={14} /></span><span>{account?.isPaid ? `${account.plan} plan` : "FREE TRIAL"}</span><span className="trial-days">{account?.isPaid ? "ACTIVE" : account?.trialActive ? "7 DAYS" : "ENDED"}</span></div>
-          <div className="trial-credits"><strong>{currentCredits}</strong><span>credits left</span></div>
-          <div className="credit-meter"><span style={{ width: `${Math.min(100, Math.max(0, currentCredits / currentCreditAllowance * 100))}%` }} /></div>
-          <div className="trial-facts"><span><Check size={12} /> {account?.maxDurationSeconds ?? FREE_TRIAL.maxDurationSeconds}s max</span><span><Check size={12} /> {account?.styleLimit ?? FREE_TRIAL.styleCount} styles</span></div>
-          <button className="trial-upgrade" onClick={() => changeView("plans")}>{account?.isPaid ? "Add credits" : "Explore plans"}<ChevronRight size={14} /></button>
+          {isAuthenticated ? <>
+            <div className="trial-card-top"><span className="trial-spark"><Sparkles size={14} /></span><span>{account ? (account.isPaid ? `${account.plan} plan` : "FREE TRIAL") : "ACCOUNT"}</span><span className="trial-days">{account ? (account.isPaid ? "ACTIVE" : account.trialActive ? "7 DAYS" : "ENDED") : "LOADING"}</span></div>
+            <div className="trial-credits"><strong>{currentCredits ?? "…"}</strong><span>credits left</span></div>
+            {account && <><div className="credit-meter"><span style={{ width: `${Math.min(100, Math.max(0, (currentCredits ?? 0) / currentCreditAllowance * 100))}%` }} /></div><div className="trial-facts"><span><Check size={12} /> {account.maxDurationSeconds}s max</span><span><Check size={12} /> {account.styleLimit} styles</span></div></>}
+            <button className="trial-upgrade" onClick={() => changeView("plans")}>{account?.isPaid ? "Add credits" : "Explore plans"}<ChevronRight size={14} /></button>
+          </> : <><strong>Account credits</strong><p>Sign in to view your plan and credit balance.</p><button className="trial-upgrade" onClick={beginLogin}>Sign in <ChevronRight size={14}/></button></>}
         </div>
 
         <div className="sidebar-bottom">
@@ -367,19 +382,18 @@ export default function Home() {
             <span className="breadcrumb">Workspace</span><ChevronRight size={14} /><strong>{view === "studio" ? "Studio" : view === "editor" ? "Scene editor" : view === "ideas" ? "Brainstorm Lab" : view === "plans" ? "Plans & credits" : "Billing history"}</strong>
           </div>
           <div className="topbar-actions">
-            <button className="credits-pill" onClick={() => changeView("plans")}><span className="credit-dot" /><strong>{currentCredits}</strong><span>credits</span><Plus size={14} /></button>
-            <button className="help-circle" aria-label="Help" onClick={() => toast.message("Your free trial includes 10 credits, 3 styles, and videos up to 60 seconds.")}><CircleHelp size={17} /></button>
+            <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`} title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>{theme === "dark" ? <Sun size={16}/> : <Moon size={16}/>}<span>{theme === "dark" ? "Light" : "Dark"} mode</span></button>
+            {isAuthenticated && <button className="credits-pill" onClick={() => changeView("plans")}><span className="credit-dot" /><strong>{currentCredits ?? "…"}</strong><span>credits</span><Plus size={14} /></button>}
+            <button className="help-circle" aria-label="Help" onClick={() => toast.message("Your plan limits and credit balance are shown after sign-in.")}><CircleHelp size={17} /></button>
           </div>
         </header>
 
         <div className="page-content">
           {checkoutBanner()}
+          {(view === "studio" || view === "editor") && <WorkflowJourney current={view === "studio" ? "Brief" : selected?.status === "ready" ? "Export" : projectLocked ? "Render" : "Storyboard"} />}
           {view === "studio" && (
             <>
-              <section className="welcome-row">
-                <div><p className="eyebrow">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }).toUpperCase()} <span className="eyebrow-dot" /> YOUR NEXT SHORT STARTS HERE</p><h1>Make a little <em>movie magic.</em></h1><p className="welcome-sub">Turn a spark of an idea into a short worth watching twice.</p></div>
-                <div className="week-pill"><span className="week-avatars"><i>A</i><i>J</i><i>M</i></span><span>Made for creators</span><span className="pill-arrow">↗</span></div>
-              </section>
+              <DashboardOverview authenticated={isAuthenticated} authLoading={authLoading} projects={projects.data} projectsLoading={projects.isLoading} projectsError={projects.error?.message} stats={dashboardStats.data} statsLoading={dashboardStats.isLoading} statsError={dashboardStats.error?.message} credits={account?.credits} creditsLoading={summary.isLoading} creditsError={summary.error?.message} onCreate={startFromDashboard} onExplore={() => changeView("ideas")} onOpenProject={id => { setSelectedProjectId(id); changeView("editor"); }} onSignIn={beginLogin} />
 
               <section className="composer-card">
                 <div className="composer-heading">
@@ -435,26 +449,15 @@ export default function Home() {
                 <div className="composer-footnote"><ShieldCheck size={13} /> Duration, styles, and scene prompts are checked before saving. Rendering shows an estimated Google API charge and asks for confirmation first.</div>
               </section>
 
-              <section className="recent-section">
-                <div className="section-heading"><div><p className="eyebrow">YOUR STORYBOARD SHELF</p><h2>Pick up where you left off</h2></div><button className="text-action" onClick={() => changeView("editor")}>Open a draft <ArrowDown size={14} /></button></div>
-                {isAuthenticated && projects.data?.length ? (
-                  <div className="project-grid">
-                    {projects.data.slice(0, 3).map((item, index) => <button className="project-card" key={item.id} onClick={() => { setSelectedProjectId(item.id); setView("editor"); }}>
-                      <div className={`project-thumb project-tone-${["coral", "blue", "yellow"][index % 3]}`}><img src={item.previewUrl || [thumbnails["3d-toon"], thumbnails.realistic, thumbnails.claymation][index % 3]} alt="" /><span className="project-play"><Clapperboard size={16} /></span><span className={`project-status ${item.status === "ready" ? "status-ready" : "status-draft"}`}>{item.status}</span></div>
-                      <div className="project-card-meta"><div><strong>{item.title}</strong><span>{item.durationSeconds}s · {new Date(item.updatedAt).toLocaleDateString()}</span></div><ChevronRight size={17} /></div>
-                    </button>)}
-                  </div>
-                ) : (
-                  <div className="project-grid">
-                    {projectExamples.map(item => <button className="project-card" key={item.title} onClick={() => { setPrompt(item.title === "Foxfire at dusk" ? "A tiny orange fox finds a glowing doorway beneath an old forest bridge at sunset." : item.title === "A garden on Mars" ? "An astronaut discovers a small blue flower blooming on the red planet." : "A little bird opens an umbrella in a miniature rooftop garden during a summer shower."); setStyle(item.style === "3D Toon" ? "3d-toon" : item.style === "Realistic" ? "realistic" : "claymation"); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
-                      <div className={`project-thumb project-tone-${item.tone}`}><img src={item.image} alt={`Sample ${item.style} animation`} /><span className="project-play"><span className="play-triangle" /></span><span className={`project-status ${item.status === "Ready" ? "status-ready" : "status-draft"}`}>{item.status}</span><span className="project-duration">{item.duration}</span></div>
-                      <div className="project-card-meta"><div><strong>{item.title}</strong><span>{item.style} <span className="meta-separator">·</span> Sample scene</span></div><ChevronRight size={17} /></div>
-                    </button>)}
-                  </div>
-                )}
+              <section className="recent-section prompt-starters">
+                <div className="section-heading"><div><p className="eyebrow">SAMPLE PROMPTS · NOT SAVED PROJECTS</p><h2>Prompt starters</h2></div></div>
+                <p className="welcome-sub">Choose a starting point to place its idea in the composer. It becomes a project only when you save a scene draft.</p>
+                <div className="project-grid">
+                  {projectExamples.map(item => <button className="project-card" key={item.title} onClick={() => { setPrompt(item.title === "Foxfire at dusk" ? "A tiny orange fox finds a glowing doorway beneath an old forest bridge at sunset." : item.title === "A garden on Mars" ? "An astronaut discovers a small blue flower blooming on the red planet." : "A little bird opens an umbrella in a miniature rooftop garden during a summer shower."); setStyle(item.style === "3D Toon" ? "3d-toon" : item.style === "Realistic" ? "realistic" : "claymation"); document.getElementById("story-prompt")?.scrollIntoView({ behavior: "smooth", block: "center" }); }}>
+                    <div className={`project-thumb project-tone-${item.tone}`}><img src={item.image} alt={`Sample ${item.style} animation`} /><span className="project-status">PROMPT STARTER</span></div><div className="project-card-meta"><div><strong>{item.title}</strong><span>{item.style} · Sample prompt</span></div><ChevronRight size={17}/></div>
+                  </button>)}
+                </div>
               </section>
-
-              <section className="bottom-callout"><div className="callout-star"><Sparkles size={18} /></div><div><strong>Ready for longer stories?</strong><span>Studio supports up to two minutes with all 8 visual styles.</span></div><button className="button-outline" onClick={() => changeView("plans")}>Compare plans <ChevronRight size={15} /></button></section>
             </>
           )}
 
@@ -466,7 +469,7 @@ export default function Home() {
 
           {view === "editor" && (
             <section className="editor-page">
-              <div className="editor-titlebar"><button className="back-link" onClick={() => changeView("studio")}><ArrowLeft size={16} /> Back to Studio</button><div className="editor-title"><div><p className="eyebrow">SCENE EDITOR <span className="eyebrow-dot" /> {selected?.status ?? "DRAFT"}</p><h1>{selected?.title ?? "Choose a scene draft"}</h1></div><div className="editor-actions"><span className="autosave-label" aria-live="polite">{editorSaving ? <span className="mini-spinner" aria-hidden="true" /> : <CheckCircle2 size={14} />} {editorSaving ? "Saving…" : editorHasUnsavedChanges ? "Unsaved edits" : "All changes saved"}</span><button className="button-primary" onClick={() => changeView("plans")}><Sparkles size={15} /> Plans & credits</button></div></div></div>
+              <div className="editor-titlebar" id="storyboard-heading" tabIndex={-1}><button className="back-link" onClick={() => changeView("studio")}><ArrowLeft size={16} /> Back to Studio</button><div className="editor-title"><div><p className="eyebrow">STEP 2 · STORYBOARD <span className="eyebrow-dot" /> {selected?.status ?? "DRAFT"}</p><h1>{selected?.title ?? "Choose a scene draft"}</h1></div><div className="editor-actions"><span className="autosave-label" aria-live="polite">{editorSaving ? <span className="mini-spinner" aria-hidden="true" /> : <CheckCircle2 size={14} />} {editorSaving ? "Saving…" : editorHasUnsavedChanges ? "Unsaved edits" : "All changes saved"}</span><button className="button-primary" onClick={() => changeView("plans")}><Sparkles size={15} /> Plans & credits</button></div></div></div>
               {!selectedProjectId ? (
                 <div className="empty-editor"><div className="empty-film"><Film size={26} /></div><h2>Choose a storyboard to edit</h2><p>Open a saved draft from your Studio shelf, or start a new story.</p><button className="button-primary" onClick={() => changeView("studio")}>Start in Studio <ChevronRight size={15} /></button></div>
               ) : project.isLoading ? (
@@ -519,7 +522,7 @@ export default function Home() {
                   </section>}
                   <div className="editor-sound-row"><div className="sound-row-icon"><Music2 size={17} /></div><div><strong>Saved sound direction</strong><span>{selected?.narrationEnabled ? `Narration · ${selected.narrationVoice} voice` : "Narration off"} · {selected?.musicEnabled ? `${MUSIC_STYLES.find(item => item.id === selected.musicStyle)?.name ?? "Music"} soundtrack` : "Music off"}</span></div><button className="sound-edit-link" onClick={() => changeView("studio")}>New story options <ChevronRight size={14} /></button></div>
                   {selected?.narrationScript && <details className="saved-script-view"><summary>View saved narration · {selected.narrationScript.trim().split(/\s+/).filter(Boolean).length} words</summary><p>{selected.narrationScript}</p></details>}
-                  {selectedProjectId && selected && (editorHasUnsavedChanges || editorSaving) ? <div className="render-message" role="status">Save all scene, timing, and final-edit changes before reviewing the render estimate.</div> : selectedProjectId && selected && <RenderPanel projectId={selectedProjectId} projectTitle={selected.title} durationSeconds={selected.durationSeconds} narrationEnabled={Boolean(selected.narrationEnabled)} narrationVolume={selected.narrationVolume} musicEnabled={Boolean(selected.musicEnabled)} musicVolume={selected.musicVolume} />}
+                  {selectedProjectId && selected && (editorHasUnsavedChanges || editorSaving) ? <div className="render-message" role="status">Save all scene, timing, and final-edit changes before reviewing the render estimate.</div> : selectedProjectId && selected && <RenderPanel key={selectedProjectId} projectId={selectedProjectId} projectTitle={selected.title} durationSeconds={selected.durationSeconds} narrationEnabled={Boolean(selected.narrationEnabled)} narrationVolume={selected.narrationVolume} musicEnabled={Boolean(selected.musicEnabled)} musicVolume={selected.musicVolume} onReturnStoryboard={() => { const heading = document.getElementById("storyboard-heading"); if (heading) { window.scrollTo({ top: heading.getBoundingClientRect().top + window.scrollY - 90, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); heading.focus({ preventScroll: true }); } }} />}
                 </>
               )}
             </section>

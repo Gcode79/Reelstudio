@@ -1,0 +1,23 @@
+.workflow-journey {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+  margin: 0 0 22px;
+  padding: 0 0 16px;
+  list-style: none;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted-ink);
+}
+.workflow-journey li { display: flex; align-items: center; gap: 7px; }
+.workflow-journey li > span { font-size: 10px; font-variant-numeric: tabular-nums; }
+.workflow-journey strong { font-size: 12px; font-weight: 500; }
+.workflow-journey [aria-current="step"] { color: var(--ink); }
+.workflow-journey [aria-current="step"] > span { color: var(--coral-deep); }
+.workflow-journey [aria-current="step"] strong { font-weight: 750; }
+.render-confirm-dialog .workflow-journey { gap: 8px 14px; margin-bottom: 16px; }
+@media (max-width: 760px) {
+  .workflow-journey { gap: 10px 16px; }
+  .workflow-journey strong { font-size: 13px; }
+  .workflow-journey li > span { font-size: 11px; }
+}
