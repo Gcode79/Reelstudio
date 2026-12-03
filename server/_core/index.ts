@@ -9,6 +9,7 @@ import { appRouter } from "../routers";
 import { handleStripeEvent } from "../billing";
 import { startRenderRecoveryLoop } from "../rendering";
 import { createContext } from "./context";
+import { registerReadinessRoute } from "./readiness";
 import { serveStatic, setupVite } from "./vite";
 import { Readable } from "node:stream";
 import { and, eq, sql } from "drizzle-orm";
@@ -58,6 +59,7 @@ async function startServer() {
       return res.status(503).json({ status: "not_ready", checks: { database: "unavailable" } });
     }
   });
+  registerReadinessRoute(app);
   app.get("/api/renderings/:jobId/media", async (req, res) => {
     try {
       const user = await sdk.authenticateRequest(req).catch(() => null);

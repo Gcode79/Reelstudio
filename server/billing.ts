@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import Stripe from "stripe";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { CREDIT_PACKS, FREE_TRIAL, GEMINI_MAX_ATTEMPTS_PER_SEGMENT, MAX_VIDEO_SECONDS, PLANS, VISUAL_STYLES, maximumRenderReservation, estimateGeminiProviderCostUsd, maxAffordableRenderDurationSeconds } from "@shared/billing";
-import { billingAccounts, billingPayments, creditTransactions, creditWallets, processedStripeEvents, subscriptions } from "../drizzle/schema";
+import { billingAccounts, billingPayments, creditTransactions, creditWallets, processedStripeEvents, subscriptionCheckouts, subscriptions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { protectedProcedure, router } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
@@ -110,6 +111,162 @@ function validOrigin(origin: string, requestOrigin?: string) {
   return parsed.origin;
 }
 
+type CheckoutInput = {
+  userId: number;
+  email?: string | null;
+  name?: string | null;
+  origin: string;
+};
+
+const unfinishedPayment = inArray(billingPayments.status, ["pending", "processing"]);
+const closedSubscriptionStates = new Set(["canceled", "incomplete_expired"]);
+
+async function subscriptionCheckoutClosed(stripe: Stripe, session: Stripe.Checkout.Session) {
+  if (session.status === "expired") return true;
+  if (session.status !== "complete" || !session.subscription) return false;
+  const subscription = typeof session.subscription === "string"
+    ? await stripe.subscriptions.retrieve(session.subscription)
+    : session.subscription;
+  return closedSubscriptionStates.has(subscription.status);
+}
+
+async function createSubscriptionCheckout(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, stripe: Stripe, input: CheckoutInput, plan: typeof PLANS[keyof typeof PLANS]) {
+  let replacedAttemptId: string | undefined;
+  for (let tries = 0; tries < 3; tries++) {
+    const checkout = await db.transaction(async tx => {
+      const [account] = await tx.select().from(billingAccounts)
+        .where(eq(billingAccounts.userId, input.userId)).for("update").limit(1);
+      if (!account) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Billing account is unavailable." });
+      if (["active", "trialing"].includes(account.subscriptionStatus) ||
+          (account.stripeSubscriptionId && !closedSubscriptionStates.has(account.subscriptionStatus))) {
+        throw new TRPCError({ code: "CONFLICT", message: "Manage your existing subscription from Billing." });
+      }
+
+      const [previous] = await tx.select().from(subscriptionCheckouts)
+        .where(eq(subscriptionCheckouts.userId, input.userId)).limit(1);
+      if (previous && previous.attemptId !== replacedAttemptId) return { attempt: previous };
+
+      if (!previous) {
+        // Before this guard existed, Checkout was tracked only in billingPayments.
+        const [legacy] = await tx.select({ id: billingPayments.id, sessionId: billingPayments.checkoutSessionId })
+          .from(billingPayments).where(and(
+            eq(billingPayments.userId, input.userId),
+            unfinishedPayment,
+            inArray(billingPayments.productName, Object.values(PLANS).map(item => item.name)),
+          )).orderBy(desc(billingPayments.createdAt)).limit(1);
+        if (legacy) return { legacy };
+      }
+
+      const metadata = {
+        user_id: String(input.userId),
+        productType: "subscription",
+        productKey: plan.key,
+        planCredits: String(plan.credits),
+        ...(input.email ? { customer_email: input.email } : {}),
+        ...(input.name ? { customer_name: input.name } : {}),
+      };
+      const payload: Stripe.Checkout.SessionCreateParams = {
+        expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
+        mode: "subscription",
+        line_items: [{
+          price_data: {
+            currency: plan.currency,
+            unit_amount: plan.priceCents,
+            recurring: { interval: "month" },
+            product_data: { name: `Reelcraft ${plan.name}`, description: `${plan.credits} generation credits each month` },
+          },
+          quantity: 1,
+        }],
+        allow_promotion_codes: true,
+        customer: account.stripeCustomerId ?? undefined,
+        customer_email: account.stripeCustomerId ? undefined : input.email || undefined,
+        client_reference_id: String(input.userId),
+        metadata,
+        subscription_data: {
+          // Bind Stripe's no-charge period to the account's original trial end; retries never restart the trial clock.
+          ...(account.trialEndsAt && account.trialEndsAt.getTime() - Date.now() >= 48 * 60 * 60 * 1000
+            ? { trial_end: Math.floor(account.trialEndsAt.getTime() / 1000) }
+            : {}),
+          metadata,
+        },
+        success_url: `${input.origin}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${input.origin}/?checkout=cancel`,
+      };
+      const attempt = {
+        userId: input.userId, attemptId: randomUUID(), plan: plan.key, origin: input.origin,
+        payload, sessionId: null, createdAt: new Date(),
+      };
+      if (previous) {
+        await tx.update(subscriptionCheckouts).set(attempt).where(eq(subscriptionCheckouts.userId, input.userId));
+      } else {
+        await tx.insert(subscriptionCheckouts).values(attempt);
+      }
+      return { attempt };
+    });
+
+    if (checkout.legacy) {
+      const session = await stripe.checkout.sessions.retrieve(checkout.legacy.sessionId);
+      if (!await subscriptionCheckoutClosed(stripe, session)) {
+        throw new TRPCError({ code: "CONFLICT", message: "An earlier subscription checkout is still open or awaiting confirmation. Check Billing before starting another." });
+      }
+      await db.update(billingPayments).set({ status: "canceled" })
+        .where(and(eq(billingPayments.id, checkout.legacy.id), unfinishedPayment));
+      continue;
+    }
+
+    const attempt = checkout.attempt;
+    let session: Stripe.Checkout.Session;
+    try {
+      if (attempt.sessionId) {
+        session = await stripe.checkout.sessions.retrieve(attempt.sessionId);
+      } else {
+        // Stripe can retire idempotency keys after 24 hours. Keep unresolved
+        // attempts beyond that window locked until their outcome is reconciled.
+        if (Date.now() - attempt.createdAt.getTime() >= 23 * 60 * 60 * 1000) {
+          throw new TRPCError({ code: "CONFLICT", message: "An earlier checkout requires reconciliation. Contact support before starting another." });
+        }
+        const created = await stripe.checkout.sessions.create(attempt.payload, { idempotencyKey: attempt.attemptId });
+        await db.update(subscriptionCheckouts).set({ sessionId: created.id }).where(and(
+          eq(subscriptionCheckouts.userId, input.userId), eq(subscriptionCheckouts.attemptId, attempt.attemptId),
+        ));
+        // Stripe can replay the original response even after the session closes.
+        session = await stripe.checkout.sessions.retrieve(created.id);
+      }
+    } catch (error) {
+      if (error instanceof Stripe.errors.StripeInvalidRequestError && error.param === "expires_at" &&
+          !attempt.sessionId && (attempt.payload.expires_at ?? Infinity) * 1000 <= Date.now()) {
+        replacedAttemptId = attempt.attemptId;
+        continue;
+      }
+      if (error instanceof Stripe.errors.StripeError && error.code === "idempotency_key_in_use") {
+        throw new TRPCError({ code: "CONFLICT", message: "Subscription checkout is already starting. Try again shortly." });
+      }
+      throw error;
+    }
+
+    if (await subscriptionCheckoutClosed(stripe, session)) {
+      replacedAttemptId = attempt.attemptId;
+      continue;
+    }
+    if (session.status !== "open" || !session.url || attempt.plan !== plan.key || attempt.origin !== input.origin) {
+      throw new TRPCError({ code: "CONFLICT", message: "An earlier subscription checkout is still open or awaiting confirmation. Check Billing before starting another." });
+    }
+    await db.insert(billingPayments).values({
+      userId: input.userId,
+      checkoutSessionId: session.id,
+      stripeCustomerId: typeof session.customer === "string" ? session.customer : null,
+      paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null,
+      productKey: attempt.plan,
+      productName: plan.name,
+      amountTotal: plan.priceCents,
+      currency: plan.currency,
+      status: "pending",
+    }).onDuplicateKeyUpdate({ set: { checkoutSessionId: session.id } });
+    return session.url;
+  }
+  throw new TRPCError({ code: "CONFLICT", message: "Checkout history is still being reconciled. Try again shortly." });
+}
+
 async function createCheckoutSession(input: {
   userId: number;
   email?: string | null;
@@ -124,57 +281,7 @@ async function createCheckoutSession(input: {
   const account = await ensureTrial(input.userId);
 
   if (input.productType === "subscription") {
-    if (account?.subscriptionStatus === "active" || account?.subscriptionStatus === "trialing") {
-      throw new TRPCError({ code: "CONFLICT", message: "You already have an active subscription. Manage it from Billing instead." });
-    }
-    const plan = PLANS[input.productKey as keyof typeof PLANS];
-    const metadata = {
-      user_id: String(input.userId),
-      productType: "subscription",
-      productKey: plan.key,
-      planCredits: String(plan.credits),
-      ...(input.email ? { customer_email: input.email } : {}),
-      ...(input.name ? { customer_name: input.name } : {}),
-    };
-    const session = await stripe.checkout.sessions.create({
-      mode: "subscription",
-      line_items: [{
-        price_data: {
-          currency: plan.currency,
-          unit_amount: plan.priceCents,
-          recurring: { interval: "month" },
-          product_data: { name: `Reelcraft ${plan.name}`, description: `${plan.credits} generation credits each month` },
-        },
-        quantity: 1,
-      }],
-      allow_promotion_codes: true,
-      customer: account?.stripeCustomerId ?? undefined,
-      customer_email: account?.stripeCustomerId ? undefined : input.email || undefined,
-      client_reference_id: String(input.userId),
-      metadata,
-      subscription_data: {
-        // Bind Stripe's no-charge period to the account's original trial end; retries never restart the trial clock.
-        ...(account?.trialEndsAt && account.trialEndsAt.getTime() - Date.now() >= 48 * 60 * 60 * 1000
-          ? { trial_end: Math.floor(account.trialEndsAt.getTime() / 1000) }
-          : {}),
-        metadata,
-      },
-      success_url: `${input.origin}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${input.origin}/?checkout=cancel`,
-    });
-    if (!session.url) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Stripe did not return a Checkout URL." });
-    await db.insert(billingPayments).values({
-      userId: input.userId,
-      checkoutSessionId: session.id,
-      stripeCustomerId: typeof session.customer === "string" ? session.customer : null,
-      paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null,
-      productKey: plan.key,
-      productName: plan.name,
-      amountTotal: plan.priceCents,
-      currency: plan.currency,
-      status: "pending",
-    }).onDuplicateKeyUpdate({ set: { checkoutSessionId: session.id } });
-    return session.url;
+    return createSubscriptionCheckout(db, stripe, input, PLANS[input.productKey as keyof typeof PLANS]);
   }
 
   const pack = CREDIT_PACKS[input.productKey as keyof typeof CREDIT_PACKS];
@@ -285,7 +392,7 @@ export const billingRouter = router({
   createCheckout: protectedProcedure.input(z.object({
     productType: z.enum(["subscription", "credit_pack"]),
     productKey: z.string().min(1).max(64),
-    origin: z.string().url(),
+    origin: z.string().url().max(512),
   })).mutation(async ({ ctx, input }) => {
     const origin = validOrigin(input.origin, ctx.req.get("origin"));
     if (input.productType === "subscription" && !Object.hasOwn(PLANS, input.productKey)) {

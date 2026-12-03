@@ -36,6 +36,20 @@
       "when": 1793593542101,
       "tag": "0004_familiar_juggernaut",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1796286939201,
+      "tag": "0005_ideation_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1796289447664,
+      "tag": "0006_release_limits",
+      "breakpoints": true
     }
   ]
 }

@@ -134,15 +134,16 @@ async function assembleWithCrossfades(scenes: ScenePart[], destination: string, 
   );
   const extraTail = fadeSeconds * (scenes.length - 1);
   const filterParts = sceneFiles.map((_, index) => {
-    const pad = index === sceneFiles.length - 1 ? `,tpad=stop_mode=clone:stop_duration=${extraTail.toFixed(3)}` : "";
-    return `[${index}:v:0]fps=30,setsar=1,settb=AVTB,setpts=PTS-STARTPTS${pad},format=yuv420p[v${index}]`;
+    // Normalize frame rate after padding and timestamp reset for xfade.
+    const pad = index === sceneFiles.length - 1 ? `tpad=stop_mode=clone:stop_duration=${extraTail.toFixed(3)},` : "";
+    return `[${index}:v:0]${pad}setpts=PTS-STARTPTS,fps=30,setsar=1,format=yuv420p[v${index}]`;
   });
   let previous = "v0";
   let accumulatedDuration = scenes[0].durationSeconds;
   for (let index = 1; index < sceneFiles.length; index += 1) {
     const offset = Math.max(0, accumulatedDuration - fadeSeconds);
     const next = `xfade${index}`;
-    filterParts.push(`[${previous}][v${index}]xfade=transition=fade:duration=${fadeSeconds.toFixed(3)}:offset=${offset.toFixed(3)}[${next}]`);
+    filterParts.push(`[${previous}][v${index}]xfade=transition=fade:duration=${fadeSeconds.toFixed(3)}:offset=${offset.toFixed(3)},fps=30[${next}]`);
     previous = next;
     accumulatedDuration += scenes[index].durationSeconds - fadeSeconds;
   }

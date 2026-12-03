@@ -107,6 +107,8 @@ In Manus WebDev, use managed project configuration/integrations. For a standalon
 | `PORT` | HTTP listener; defaults to `3000`. |
 | `DATABASE_URL` | MySQL connection for user, billing, project, and render state. |
 | `GEMINI_API_KEY` | Server-only Google Gemini API key. Never expose it in browser code or logs. |
+| `RENDER_MAX_CONCURRENT_JOBS` | Maximum active render claims across app instances sharing a database. Defaults to `1`. Use the same value on each instance. |
+| `RENDER_DAILY_BUDGET_CENTS` | Daily estimated Gemini render budget in USD cents, reset at midnight UTC. Defaults to `2500`. Set to `0` to block render submissions. Use the same value on each instance. |
 | `STRIPE_SECRET_KEY` | Server-side Stripe Checkout/Portal API. |
 | `STRIPE_WEBHOOK_SECRET` | Verifies raw Stripe webhook requests. Configure separately for each endpoint/mode. |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | Browser-safe key managed by the Stripe integration. |
@@ -136,7 +138,9 @@ pnpm db:migrate
 
 Stripe Checkout is created server-side. The app never grants access from the browser's success URL. The webhook route `POST /api/stripe/webhook` reads the exact raw body, verifies `stripe-signature`, and grants subscription/credit-pack credits only when a signed event confirms successful payment. Event IDs and credit-ledger source keys are unique to prevent duplicate grants on webhook retries. Pending, canceled, and completed purchases are retained in billing history.
 
-Before a production launch, connect/claim the intended Stripe account, set live-mode credentials, register the production webhook URL and required events, and verify the account's delivery status. The currently configured project integration must not be assumed to be live merely because Checkout code is present.
+Run a complete Stripe Checkout in staging with test-mode credentials and a test card. Verify delivery to the staging webhook, exactly one credit grant after redelivery, and the resulting billing status in the app. Configure the intended live account and production webhook separately after the staging checks pass.
+
+Subscription checkout requests reuse the current one-hour Stripe session for the same plan and origin. The app persists the request and its idempotency key before creating the session. A checkout with an unresolved result remains blocked until it can be reconciled, including by support when the Stripe retry window has passed.
 
 ## Social export status
 
@@ -146,7 +150,7 @@ The **manual upload kit** adds a caption `.txt`, optional narration-derived `.sr
 
 Direct publishing remains deliberately disabled. The research-ranked path is YouTube first, Instagram Reels second, and TikTok only after its developer audit/approval requirements are satisfied. OAuth credentials, stable production callback domain, platform-specific approvals, and explicit confirmation immediately before every post are required before a connector can be enabled. Keep authenticated MP4 download and device-share fallback available; never imply that the manual upload kit posts automatically.
 
-## Validation and known launch requirements
+## Release verification
 
 Run the non-billable checks before shipping:
 
@@ -156,9 +160,24 @@ pnpm test
 pnpm build
 ```
 
-Do not start a real Gemini render as a setup test. A real render can consume paid provider usage even if a later assembly step fails. The provider's signed-in runtime credentials and account tier, live Stripe checkout/webhook delivery, and each social platform's developer authorization must be validated in the appropriate account environment before enabling those customer-facing flows.
+The database-backed regression suite uses fake Gemini and object storage with real MySQL and FFmpeg. Apply the checked-in migrations to a disposable loopback MySQL database named `reelstudio_test` and set `REELSTUDIO_TEST_DATABASE_URL` to its URL before running `pnpm test`. GitHub Actions runs this suite with disposable MySQL.
 
-Deployment readiness also requires keeping the Web route manifest synchronized with source (`client/public/manus-routes.json`), providing the production database and storage service, and setting all server secrets at runtime. The Docker health path is `/api/health`. A verified source/model catalog and local FFmpeg integration test do not prove that the configured provider account has live generation access; conduct the first paid render only after reviewing consent and pricing. The project configuration read on November 4, 2026 has automatic checkpoint publishing disabled. Saving a checkpoint therefore does not publish this version; publication must be requested separately and confirmed in the Dashboard.
+the launch-readiness branch passed 30 tests, including quote and reservation, rendering with audio, FFmpeg assembly, settlement, worker takeover, and usage caps. A separate HTTP check against the built server used signed test sessions and local storage fixtures. The owner could stream a byte range and download the finished video. An anonymous request returned 401 and a different account received 404, both before storage was contacted. A signed synthetic Stripe Checkout event granted credits once across two webhook deliveries.
+
+Apply migration `0006_release_limits` before rolling out render admission and subscription checkout changes. Jobs that cannot claim a render slot stay queued. Every clip, narration, and music submission reserves its estimated cost against the shared daily budget, including retries. A rejected render refunds the app credit reservation. Keep provider billing controls in place because the app budget uses estimates.
+
+Draft script and brainstorm share a limit of 10 provider requests per member per UTC day and 100 per deployment using the same database. A request counts once it reaches the provider-call boundary, including provider errors. Deploy migration `0005_ideation_usage` first so these endpoints can reserve capacity.
+
+### Staging checks before routing traffic
+
+Use a staging deployment with its own database and private storage. Apply pending migrations to the verified target and confirm `/api/ready` returns 200.
+
+1. Sign in through the staging OAuth callback, confirm the session persists after reload, and sign out.
+2. With a private staging fixture, verify an owner can play and download the video and a second account is denied.
+3. Complete Stripe test-mode Checkout and verify webhook delivery and credit fulfillment as described above.
+4. Verify the Gemini account tier and review consent and pricing before the first paid render. Keep one render worker until a second instance has recovered an interrupted staging job using shared storage and settled credits exactly once. An accepted provider request can be submitted again after a crash if its interaction ID was never saved.
+
+The local checks used disposable services. Provider credentials and behavior, staging checkout, and recovery across staging instances still need verification. GitHub Actions builds and boots the production image with disposable MySQL and checks readiness. Repeat the startup check on the target runner.
 
 The dark-first workspace includes a Brief → Storyboard → Cost Review → Render → Export cue. Failed renders keep the storyboard intact and offer a fresh retry cost review, never automatic new generation. The protected quote returns the authenticated credit balance alongside the reservation and estimated provider charge; confirmation stays disabled during refresh, on errors, and for insufficient credit/access. Active render progress and completed downloads remain visible even if the remaining balance cannot fund another render. The export kit is manual MP4/caption/SRT/metadata handoff, not direct posting.
 
@@ -175,7 +194,7 @@ docker run --rm -p 3000:3000 \
   reelcraft
 ```
 
-Provide remaining OAuth, Stripe, and storage variables through a secret manager; do not put real values in an image, command history, source, or Git. The container uses Node 22, pnpm 10.18.0, FFmpeg/FFprobe, and DejaVu Sans. Persistent records and media belong in MySQL and managed object storage, not the container filesystem. Configure the platform to check `/api/health`.
+Provide remaining OAuth, Stripe, and storage variables through a secret manager; do not put real values in an image, command history, source, or Git. The container uses Node 22, pnpm 10.18.0, FFmpeg/FFprobe, and DejaVu Sans. Persistent records and media belong in MySQL and managed object storage, not the container filesystem. Use `/api/health` for a database connectivity check and `/api/ready` for traffic routing. Readiness verifies the schema and required OAuth, storage, Stripe, and Gemini settings. Verify the actual integrations in staging.
 
 For deployments outside Manus, replace the Manus-specific OAuth/session and storage adapters and migrate sample artwork from `/manus-storage/` paths. The managed platform owns the stable storage route and the official project Preview.
 

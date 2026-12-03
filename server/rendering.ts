@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -10,6 +10,9 @@ import {
   CREDIT_PACKS,
   FREE_TRIAL,
   GEMINI_MAX_ATTEMPTS_PER_SEGMENT,
+  GEMINI_TTS_USD_PER_SECOND,
+  GEMINI_VIDEO_USD_PER_SECOND,
+  LYRIA_SONG_USD_ESTIMATE,
   MAX_VIDEO_SECONDS,
   MUSIC_STYLES,
   NARRATION_VOICES,
@@ -34,6 +37,7 @@ import {
   videoShots,
 } from "../drizzle/schema";
 import { getDb } from "./db";
+import { lockRenderLimits, renderLimitConfig, reserveRenderSpend } from "./renderLimits";
 import { getGenerationAccess } from "./billing";
 import { protectedProcedure, router } from "./_core/trpc";
 import {
@@ -58,7 +62,9 @@ const MAX_VIDEO_BYTES = 64 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 48 * 1024 * 1024;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_TASK_WAIT_MS = 20 * 60_000;
-const WORKER_LEASE_MS = 180_000;
+const WORKER_LEASE_SECONDS = 180;
+const nextLease = sql`TIMESTAMPADD(SECOND, ${WORKER_LEASE_SECONDS}, CURRENT_TIMESTAMP)`;
+const expiredLease = or(isNull(generationJobs.workerLeaseUntil), sql`${generationJobs.workerLeaseUntil} <= CURRENT_TIMESTAMP`);
 const RENDERABLE_JOB_STATES = ["queued", "running", "assembling"] as const;
 
 function duplicateKey(error: unknown) {
@@ -232,11 +238,56 @@ async function waitForInteraction(jobId: number, token: string, interactionId: s
   throw new GeminiApiError("Gemini generation took too long. The project remains saved; retry the render to resume.");
 }
 
+class WorkerLeaseLost extends Error {}
+
+function claimedJob(jobId: number, token: string) {
+  return and(
+    eq(generationJobs.id, jobId),
+    eq(generationJobs.workerLockToken, token),
+    inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
+    sql`${generationJobs.workerLeaseUntil} > CURRENT_TIMESTAMP`,
+  );
+}
+
 async function heartbeat(jobId: number, token: string) {
   const db = await requireDb();
-  const result = await db.update(generationJobs).set({ workerLeaseUntil: new Date(Date.now() + WORKER_LEASE_MS) })
-    .where(and(eq(generationJobs.id, jobId), eq(generationJobs.workerLockToken, token)));
-  if (result[0].affectedRows < 1) throw new GeminiApiError("The rendering worker lease has changed; this job will resume safely.");
+  const [result] = await db.update(generationJobs).set({ workerLeaseUntil: nextLease })
+    .where(claimedJob(jobId, token));
+  if (result.affectedRows !== 1) throw new WorkerLeaseLost();
+}
+
+type WorkerTransaction = Parameters<Parameters<Awaited<ReturnType<typeof requireDb>>["transaction"]>[0]>[0];
+
+// Lock the claim until every related write commits, so recovery cannot acquire
+// it between the ownership check and a segment, project, or ledger update.
+async function withWorkerClaim<T>(
+  jobId: number,
+  token: string,
+  write: (tx: WorkerTransaction, job: typeof generationJobs.$inferSelect) => Promise<T>,
+) {
+  const db = await requireDb();
+  return db.transaction(async tx => {
+    const [job] = await tx.select().from(generationJobs).where(claimedJob(jobId, token)).for("update").limit(1);
+    if (!job) throw new WorkerLeaseLost();
+    return write(tx, job);
+  });
+}
+
+async function updateSegment(
+  jobId: number,
+  token: string,
+  segmentId: number,
+  changes: Partial<typeof generationSegments.$inferInsert>,
+) {
+  await withWorkerClaim(jobId, token, async tx => {
+    await tx.update(generationSegments).set({ ...changes, updatedAt: new Date() })
+      .where(and(eq(generationSegments.id, segmentId), eq(generationSegments.jobId, jobId)));
+  });
+}
+
+async function finishParallelWork(tasks: Promise<void>[]) {
+  const failure = (await Promise.allSettled(tasks)).find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
 }
 
 async function mediaBuffer(content: GeminiMediaContent, maxBytes: number) {
@@ -272,15 +323,19 @@ async function saveAudioOutput(jobId: number, token: string, kind: "narration" |
   if (!content) throw new GeminiApiError(`Gemini completed without ${kind} audio.`);
   const data = await mediaBuffer(content, MAX_AUDIO_BYTES);
   const ext = audioExtension(content);
+  await heartbeat(jobId, token);
   const stored = await storagePut(`reelcraft/users/${job.userId}/projects/${job.projectId}/jobs/${job.id}/${kind}.${ext}`, data, ext === "mp3" ? "audio/mpeg" : "audio/wav");
   const now = new Date();
-  if (isNarration) {
-    await db.update(generationJobs).set({ narrationAssetKey: stored.key, narrationStatus: "completed", updatedAt: now }).where(eq(generationJobs.id, jobId));
-    await db.update(videoProjects).set({ narrationStorageKey: stored.key, updatedAt: now }).where(eq(videoProjects.id, job.projectId));
-  } else {
-    await db.update(generationJobs).set({ musicAssetKey: stored.key, musicStatus: "completed", updatedAt: now }).where(eq(generationJobs.id, jobId));
-    await db.update(videoProjects).set({ musicStorageKey: stored.key, updatedAt: now }).where(eq(videoProjects.id, job.projectId));
-  }
+  await withWorkerClaim(jobId, token, async tx => {
+    await tx.update(generationJobs).set(isNarration
+      ? { narrationAssetKey: stored.key, narrationStatus: "completed", updatedAt: now }
+      : { musicAssetKey: stored.key, musicStatus: "completed", updatedAt: now }
+    ).where(eq(generationJobs.id, jobId));
+    await tx.update(videoProjects).set(isNarration
+      ? { narrationStorageKey: stored.key, updatedAt: now }
+      : { musicStorageKey: stored.key, updatedAt: now }
+    ).where(eq(videoProjects.id, job.projectId));
+  });
 }
 
 async function ensureAudio(jobId: number, token: string, kind: "narration" | "music") {
@@ -300,12 +355,16 @@ async function ensureAudio(jobId: number, token: string, kind: "narration" | "mu
     if (!project.narrationEnabled) return;
     if (job.narrationStatus === "completed") return;
     if (!job.narrationInteractionId) {
+      await reserveRenderSpend(job.requestedDurationSeconds * GEMINI_TTS_USD_PER_SECOND);
+      await heartbeat(jobId, token);
       const interaction = await createGeminiSpeech(
         project.narrationScript ?? "",
         project.narrationVoice,
         "Warm, natural short-form storyteller. Clear articulation and medium pacing. Read the supplied words verbatim; do not add an intro, outro, or ad-lib.",
       );
-      await db.update(generationJobs).set({ narrationInteractionId: interaction.id, narrationStatus: "running", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+      await withWorkerClaim(jobId, token, async tx => {
+        await tx.update(generationJobs).set({ narrationInteractionId: interaction.id, narrationStatus: "running", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+      });
     }
   } else {
     if (!project.musicEnabled) return;
@@ -320,18 +379,22 @@ async function ensureAudio(jobId: number, token: string, kind: "narration" | "mu
         "Instrumental only: no vocals, no lyrics, no spoken words. Start gently, build to a warm middle, then resolve cleanly for an editor fade-out.",
         customBrief ? `Creative direction: ${customBrief}` : "",
       ].filter(Boolean).join("\n");
+      await reserveRenderSpend(LYRIA_SONG_USD_ESTIMATE);
+      await heartbeat(jobId, token);
       const interaction = await createGeminiMusic(prompt);
-      await db.update(generationJobs).set({ musicInteractionId: interaction.id, musicStatus: "running", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+      await withWorkerClaim(jobId, token, async tx => {
+        await tx.update(generationJobs).set({ musicInteractionId: interaction.id, musicStatus: "running", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+      });
     }
   }
   await saveAudioOutput(jobId, token, kind);
 }
 
-async function storeClipOutput(jobId: number, segmentId: number, interaction: GeminiInteraction, token: string) {
+async function storeClipOutput(jobId: number, segmentId: number, interaction: GeminiInteraction, token: string, maxAttempts: number) {
   const db = await requireDb();
   const video = getVideoContent(interaction);
   if (!video) throw new GeminiApiError("Gemini completed without a video clip.");
-  await db.update(generationSegments).set({ status: "saving", providerFileUri: video.uri ?? null, updatedAt: new Date() }).where(eq(generationSegments.id, segmentId));
+  await updateSegment(jobId, token, segmentId, { status: "saving", providerFileUri: video.uri ?? null });
   const data = await mediaBuffer(video, MAX_VIDEO_BYTES);
   await heartbeat(jobId, token);
   const folder = await mkdtemp(join(tmpdir(), "reelcraft-clip-"));
@@ -342,40 +405,31 @@ async function storeClipOutput(jobId: number, segmentId: number, interaction: Ge
     const rows = await db.select().from(generationSegments).where(eq(generationSegments.id, segmentId)).limit(1);
     const segment = rows[0];
     if (!segment) throw new GeminiApiError("The scene clip record disappeared.");
+    await heartbeat(jobId, token);
     const stored = await storagePut(
       `reelcraft/users/${(await db.select({ userId: generationJobs.userId }).from(generationJobs).where(eq(generationJobs.id, jobId)).limit(1))[0]?.userId}/jobs/${jobId}/scene-${segment.position + 1}/attempt-${segment.attemptCount}.mp4`,
       data,
       "video/mp4",
     );
-    const currentUsage = segment.providerUsageSeconds + Math.ceil(duration);
-    const currentDurationMs = segment.actualDurationMilliseconds + Math.round(duration * 1000);
-    const needsRetry = duration < segment.requestedDurationSeconds - 0.5 && segment.attemptCount < GEMINI_MAX_ATTEMPTS_PER_SEGMENT;
-    if (needsRetry) {
-      await db.update(generationSegments).set({
-        retryAssetKey: segment.retryAssetKey ?? stored.key,
-        assetKey: null,
+    await withWorkerClaim(jobId, token, async tx => {
+      const currentUsage = segment.providerUsageSeconds + Math.ceil(duration);
+      const currentDurationMs = segment.actualDurationMilliseconds + Math.round(duration * 1000);
+      const needsRetry = duration < segment.requestedDurationSeconds - 0.5 && segment.attemptCount < maxAttempts;
+      await tx.update(generationSegments).set({
+        ...(needsRetry
+          ? { retryAssetKey: segment.retryAssetKey ?? stored.key, assetKey: null, providerInteractionId: null, status: "queued" as const }
+          : { assetKey: stored.key, status: "completed" as const }),
         actualDurationMilliseconds: currentDurationMs,
         providerUsageSeconds: currentUsage,
         providerFileUri: null,
-        providerInteractionId: null,
-        status: "queued",
         errorMessage: null,
         updatedAt: new Date(),
-      }).where(eq(generationSegments.id, segmentId));
-    } else {
-      await db.update(generationSegments).set({
-        assetKey: stored.key,
-        actualDurationMilliseconds: currentDurationMs,
-        providerUsageSeconds: currentUsage,
-        providerFileUri: null,
-        status: "completed",
-        errorMessage: null,
-        updatedAt: new Date(),
-      }).where(eq(generationSegments.id, segmentId));
-    }
-    const all = await db.select({ providerUsageSeconds: generationSegments.providerUsageSeconds }).from(generationSegments).where(eq(generationSegments.jobId, jobId));
-    const generatedDurationSeconds = all.reduce((sum, item) => sum + item.providerUsageSeconds, 0);
-    await db.update(generationJobs).set({ generatedDurationSeconds, updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+      }).where(and(eq(generationSegments.id, segmentId), eq(generationSegments.jobId, jobId)));
+      const all = await tx.select({ providerUsageSeconds: generationSegments.providerUsageSeconds })
+        .from(generationSegments).where(eq(generationSegments.jobId, jobId));
+      const generatedDurationSeconds = all.reduce((sum, item) => sum + item.providerUsageSeconds, 0);
+      await tx.update(generationJobs).set({ generatedDurationSeconds, updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+    });
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -398,7 +452,8 @@ async function processSegment(jobId: number, segmentId: number, token: string, m
       const parents = await db.select({ job: generationJobs, project: videoProjects, shot: videoShots })
         .from(generationJobs)
         .innerJoin(videoProjects, eq(generationJobs.projectId, videoProjects.id))
-        .innerJoin(videoShots, eq(generationSegments.shotId, videoShots.id))
+        .innerJoin(generationSegments, eq(generationSegments.jobId, generationJobs.id))
+        .innerJoin(videoShots, and(eq(generationSegments.shotId, videoShots.id), eq(videoShots.projectId, videoProjects.id)))
         .where(and(eq(generationJobs.id, jobId), eq(generationSegments.id, segmentId))).limit(1);
       const parent = parents[0];
       if (!parent) throw new GeminiApiError("The scene prompt is unavailable.");
@@ -408,14 +463,15 @@ async function processSegment(jobId: number, segmentId: number, token: string, m
       const prompt = segment.attemptCount > 0
         ? `${basePrompt}\n\nCreate a fresh replacement take. Preserve the same subject, style, and setting, but use different natural movement so this version can follow the first take.`
         : basePrompt;
+      await reserveRenderSpend(GEMINI_MAX_CLIP_SECONDS * GEMINI_VIDEO_USD_PER_SECOND);
+      await heartbeat(jobId, token);
       const interaction = await createGeminiVideo(prompt);
-      await db.update(generationSegments).set({
+      await updateSegment(jobId, token, segmentId, {
         status: "running",
         providerInteractionId: interaction.id,
         attemptCount: segment.attemptCount + 1,
         errorMessage: null,
-        updatedAt: new Date(),
-      }).where(eq(generationSegments.id, segmentId));
+      });
       continue;
     }
 
@@ -424,7 +480,7 @@ async function processSegment(jobId: number, segmentId: number, token: string, m
       interaction = await getGeminiInteraction(segment.providerInteractionId);
     } catch (error) {
       if (segment.attemptCount < maxAttempts) {
-        await db.update(generationSegments).set({ status: "queued", providerInteractionId: null, errorMessage: safeError(error), updatedAt: new Date() }).where(eq(generationSegments.id, segmentId));
+        await updateSegment(jobId, token, segmentId, { status: "queued", providerInteractionId: null, errorMessage: safeError(error) });
         continue;
       }
       throw error;
@@ -432,7 +488,7 @@ async function processSegment(jobId: number, segmentId: number, token: string, m
     const state = interaction.status.toLowerCase();
     if (["failed", "cancelled", "canceled", "expired"].includes(state)) {
       if (segment.attemptCount < maxAttempts) {
-        await db.update(generationSegments).set({ status: "queued", providerInteractionId: null, errorMessage: "Gemini could not finish this clip; retrying once.", updatedAt: new Date() }).where(eq(generationSegments.id, segmentId));
+        await updateSegment(jobId, token, segmentId, { status: "queued", providerInteractionId: null, errorMessage: "Gemini could not finish this clip; retrying once." });
         continue;
       }
       throw new GeminiApiError(interaction.error?.message || "Gemini marked a scene as failed.");
@@ -441,7 +497,7 @@ async function processSegment(jobId: number, segmentId: number, token: string, m
       await sleep(POLL_INTERVAL_MS);
       continue;
     }
-    await storeClipOutput(jobId, segmentId, interaction, token);
+    await storeClipOutput(jobId, segmentId, interaction, token, maxAttempts);
   }
   throw new GeminiApiError("A scene took too long to render. The project remains saved; try resuming the render.");
 }
@@ -457,12 +513,8 @@ async function downloadStoredAsset(key: string, destination: string) {
   await writeFile(destination, data);
 }
 
-async function settleCredits(jobId: number, generatedSeconds: number, outputKey: string, finalDurationSeconds: number) {
-  const db = await requireDb();
-  await db.transaction(async tx => {
-    const jobs = await tx.select().from(generationJobs).where(eq(generationJobs.id, jobId)).for("update").limit(1);
-    const job = jobs[0];
-    if (!job || job.status === "completed") return;
+async function settleCredits(jobId: number, token: string, generatedSeconds: number, outputKey: string, finalDurationSeconds: number) {
+  await withWorkerClaim(jobId, token, async (tx, job) => {
     if (generatedSeconds > job.reservedCredits) throw new Error("Provider output exceeded the credit reservation; the render was stopped for review.");
     const actualCharge = Math.min(job.reservedCredits, completedRenderCost(generatedSeconds));
     const trialSpent = Math.min(actualCharge, job.trialCreditsReserved);
@@ -504,12 +556,8 @@ async function settleCredits(jobId: number, generatedSeconds: number, outputKey:
   });
 }
 
-async function refundFailedJob(jobId: number, error: unknown) {
-  const db = await requireDb();
-  await db.transaction(async tx => {
-    const jobs = await tx.select().from(generationJobs).where(eq(generationJobs.id, jobId)).for("update").limit(1);
-    const job = jobs[0];
-    if (!job || job.status === "completed" || job.status === "failed") return;
+async function refundFailedJob(jobId: number, token: string, error: unknown) {
+  await withWorkerClaim(jobId, token, async (tx, job) => {
     if (job.reservedCredits > 0) {
       try {
         await tx.insert(creditTransactions).values({
@@ -539,27 +587,44 @@ async function runWorker(jobId: number, token: string) {
   if (activeWorkers.has(jobId)) return;
   activeWorkers.add(jobId);
   let folder: string | undefined;
+  let renewing = false;
+  const renewal = setInterval(async () => {
+    if (renewing) return;
+    renewing = true;
+    try { await heartbeat(jobId, token); }
+    catch (error) {
+      if (error instanceof WorkerLeaseLost) clearInterval(renewal);
+    } finally { renewing = false; }
+  }, WORKER_LEASE_SECONDS * 1000 / 3);
+  renewal.unref();
   try {
     const db = await requireDb();
     await heartbeat(jobId, token);
-    const jobRows = await db.select().from(generationJobs).where(eq(generationJobs.id, jobId)).limit(1);
-    const job = jobRows[0];
-    if (!job || !RENDERABLE_JOB_STATES.includes(job.status as typeof RENDERABLE_JOB_STATES[number])) return;
-    await db.update(generationJobs).set({ status: "running", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
-    await db.update(videoProjects).set({ status: "generating", updatedAt: new Date() }).where(eq(videoProjects.id, job.projectId));
+    const job = await withWorkerClaim(jobId, token, async (tx, job) => {
+      await tx.update(generationJobs).set({ status: "running", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+      await tx.update(videoProjects).set({ status: "generating", updatedAt: new Date() }).where(eq(videoProjects.id, job.projectId));
+      return job;
+    });
+    const segments = await db.select({
+      id: generationSegments.id,
+      shotProjectId: videoShots.projectId,
+    }).from(generationSegments).innerJoin(videoShots, eq(videoShots.id, generationSegments.shotId))
+      .where(eq(generationSegments.jobId, jobId)).orderBy(generationSegments.position);
+    if (!segments.length || segments.some(segment => segment.shotProjectId !== job.projectId)) {
+      throw new Error("The render job does not have a valid scene plan.");
+    }
 
-    await Promise.all([
+    await finishParallelWork([
       job.narrationStatus === "not_requested" ? Promise.resolve() : ensureAudio(jobId, token, "narration"),
       job.musicStatus === "not_requested" ? Promise.resolve() : ensureAudio(jobId, token, "music"),
     ]);
 
-    const segments = await db.select().from(generationSegments).where(eq(generationSegments.jobId, jobId)).orderBy(generationSegments.position);
     for (let index = 0; index < segments.length; index += 2) {
-      await Promise.all(segments.slice(index, index + 2).map(segment => processSegment(jobId, segment.id, token, job.maxAttemptsPerSegment)));
+      await finishParallelWork(segments.slice(index, index + 2).map(segment => processSegment(jobId, segment.id, token, job.maxAttemptsPerSegment)));
     }
-    await heartbeat(jobId, token);
-    await db.update(generationJobs).set({ status: "assembling", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
-    await db.update(videoProjects).set({ status: "generating", updatedAt: new Date() }).where(eq(videoProjects.id, job.projectId));
+    await withWorkerClaim(jobId, token, async tx => {
+      await tx.update(generationJobs).set({ status: "assembling", updatedAt: new Date() }).where(eq(generationJobs.id, jobId));
+    });
 
     const finalJobRows = await db.select().from(generationJobs).where(eq(generationJobs.id, jobId)).limit(1);
     const finalJob = finalJobRows[0];
@@ -614,15 +679,21 @@ async function runWorker(jobId: number, token: string) {
     });
     const outputData = await readFile(outputPath);
     if (outputData.byteLength > 128 * 1024 * 1024) throw new Error("The assembled short exceeds the 128 MB storage limit.");
+    await heartbeat(jobId, token);
     const stored = await storagePut(`reelcraft/users/${job.userId}/projects/${job.projectId}/renders/${job.id}/final.mp4`, outputData, "video/mp4");
     const usageRows = await db.select({ providerUsageSeconds: generationSegments.providerUsageSeconds }).from(generationSegments).where(eq(generationSegments.jobId, jobId));
     const generatedSeconds = usageRows.reduce((sum, row) => sum + row.providerUsageSeconds, 0);
-    await settleCredits(jobId, generatedSeconds, stored.key, assembly.finalDurationSeconds);
+    await settleCredits(jobId, token, generatedSeconds, stored.key, assembly.finalDurationSeconds);
   } catch (error) {
-    console.error(`[render] Job ${jobId} failed:`, safeError(error));
-    try { await refundFailedJob(jobId, error); }
-    catch (refundError) { console.error(`[render] Could not settle failed job ${jobId}:`, safeError(refundError)); }
+    if (!(error instanceof WorkerLeaseLost)) {
+      console.error(`[render] Job ${jobId} failed:`, safeError(error));
+      try { await refundFailedJob(jobId, token, error); }
+      catch (refundError) {
+        if (!(refundError instanceof WorkerLeaseLost)) console.error(`[render] Could not settle failed job ${jobId}:`, safeError(refundError));
+      }
+    }
   } finally {
+    clearInterval(renewal);
     if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
     activeWorkers.delete(jobId);
   }
@@ -631,15 +702,26 @@ async function runWorker(jobId: number, token: string) {
 async function acquireAndRun(jobId: number) {
   if (activeWorkers.has(jobId)) return;
   const db = await requireDb();
-  const now = new Date();
   const token = randomUUID();
-  const result = await db.update(generationJobs).set({ workerLockToken: token, workerLeaseUntil: new Date(now.getTime() + WORKER_LEASE_MS) })
-    .where(and(
-      eq(generationJobs.id, jobId),
-      inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
-      or(isNull(generationJobs.workerLeaseUntil), lt(generationJobs.workerLeaseUntil, now)),
-    ));
-  if (result[0].affectedRows < 1) return;
+  const { maxConcurrentJobs } = renderLimitConfig();
+  const acquired = await db.transaction(async tx => {
+    await lockRenderLimits(tx);
+    const [{ active }] = await tx.select({ active: sql<number>`count(*)`.mapWith(Number) })
+      .from(generationJobs).where(and(
+        inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
+        isNotNull(generationJobs.workerLockToken),
+        sql`${generationJobs.workerLeaseUntil} > CURRENT_TIMESTAMP`,
+      ));
+    if (active >= maxConcurrentJobs) return false;
+    const [result] = await tx.update(generationJobs).set({ workerLockToken: token, workerLeaseUntil: nextLease })
+      .where(and(
+        eq(generationJobs.id, jobId),
+        inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
+        expiredLease,
+      ));
+    return result.affectedRows === 1;
+  });
+  if (!acquired) return;
   void runWorker(jobId, token);
 }
 
@@ -769,10 +851,9 @@ export function startRenderRecoveryLoop() {
     try {
       const db = await getDb();
       if (!db) return;
-      const now = new Date();
       const pending = await db.select({ id: generationJobs.id }).from(generationJobs).where(and(
         inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
-        or(isNull(generationJobs.workerLeaseUntil), lt(generationJobs.workerLeaseUntil, now)),
+        expiredLease,
       )).orderBy(asc(generationJobs.createdAt)).limit(12);
       await Promise.all(pending.map(async job => {
         try { await acquireAndRun(job.id); }
