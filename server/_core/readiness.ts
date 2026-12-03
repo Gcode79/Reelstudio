@@ -1,16 +1,18 @@
 import type { Express } from "express";
+import { eq } from "drizzle-orm";
 import {
   billingAccounts, billingPayments, creditTransactions, creditWallets,
-  generationJobs, generationSegments, ideationUsage, processedStripeEvents,
-  subscriptions, users, videoProjects, videoShots,
+  generationJobs, generationSegments, ideationUsage, processedStripeEvents, renderLimits,
+  subscriptions, subscriptionCheckouts, users, videoProjects, videoShots,
 } from "../../drizzle/schema";
 import { getDb } from "../db";
+import { renderLimitConfig } from "../renderLimits";
 import { ENV } from "./env";
 
 const tables = [
   users, billingAccounts, billingPayments, creditTransactions, creditWallets,
-  generationJobs, generationSegments, ideationUsage, processedStripeEvents,
-  subscriptions, videoProjects, videoShots,
+  generationJobs, generationSegments, ideationUsage, processedStripeEvents, renderLimits,
+  subscriptions, subscriptionCheckouts, videoProjects, videoShots,
 ];
 
 async function databaseReady() {
@@ -18,10 +20,15 @@ async function databaseReady() {
     const db = await getDb();
     if (!db) return false;
     for (const table of tables) await db.select().from(table).limit(0);
-    return true;
+    const [limits] = await db.select({ id: renderLimits.id }).from(renderLimits).where(eq(renderLimits.id, 1)).limit(1);
+    return limits?.id === 1;
   } catch {
     return false;
   }
+}
+
+function renderLimitsConfigured() {
+  try { renderLimitConfig(); return true; } catch { return false; }
 }
 
 export function registerReadinessRoute(app: Express) {
@@ -35,6 +42,7 @@ export function registerReadinessRoute(app: Express) {
 
     const checks = {
       schema,
+      renderLimitsConfigured: renderLimitsConfigured(),
       oauthConfigured: Boolean(ENV.appId.trim() && ENV.cookieSecret.trim() && ENV.oAuthServerUrl.trim()),
       storageConfigured: Boolean(ENV.forgeApiUrl.trim() && ENV.forgeApiKey.trim()),
       stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim() && process.env.STRIPE_WEBHOOK_SECRET?.trim()),

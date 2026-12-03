@@ -107,6 +107,8 @@ In Manus WebDev, use managed project configuration/integrations. For a standalon
 | `PORT` | HTTP listener; defaults to `3000`. |
 | `DATABASE_URL` | MySQL connection for user, billing, project, and render state. |
 | `GEMINI_API_KEY` | Server-only Google Gemini API key. Never expose it in browser code or logs. |
+| `RENDER_MAX_CONCURRENT_JOBS` | Maximum active render claims across app instances sharing a database. Defaults to `1`. Use the same value on each instance. |
+| `RENDER_DAILY_BUDGET_CENTS` | Daily estimated Gemini render budget in USD cents, reset at midnight UTC. Defaults to `2500`. Set to `0` to block render submissions. Use the same value on each instance. |
 | `STRIPE_SECRET_KEY` | Server-side Stripe Checkout/Portal API. |
 | `STRIPE_WEBHOOK_SECRET` | Verifies raw Stripe webhook requests. Configure separately for each endpoint/mode. |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | Browser-safe key managed by the Stripe integration. |
@@ -138,6 +140,8 @@ Stripe Checkout is created server-side. The app never grants access from the bro
 
 Run a complete Stripe Checkout in staging with test-mode credentials and a test card. Verify delivery to the staging webhook, exactly one credit grant after redelivery, and the resulting billing status in the app. Configure the intended live account and production webhook separately after the staging checks pass.
 
+Subscription checkout requests reuse the current one-hour Stripe session for the same plan and origin. The app persists the request and its idempotency key before creating the session. A checkout with an unresolved result remains blocked until it can be reconciled, including by support when the Stripe retry window has passed.
+
 ## Social export status
 
 The export panel plays the finished video, accepts an editable caption, downloads the authenticated MP4, and passes the actual file and caption to the device share sheet where supported. Its destination selector prepares a platform-specific checklist for TikTok, Instagram Reels, or YouTube Shorts; the file itself remains universal vertical 9:16, 720p H.264 MP4. It shows duration-fit and setup notes with source links, and treats TikTok's duration as account-specific.
@@ -158,7 +162,9 @@ pnpm build
 
 The database-backed regression suite uses fake Gemini and object storage with real MySQL and FFmpeg. Apply the checked-in migrations to a disposable loopback MySQL database named `reelstudio_test` and set `REELSTUDIO_TEST_DATABASE_URL` to its URL before running `pnpm test`. GitHub Actions runs this suite with disposable MySQL.
 
-The launch-readiness branch passed 25 tests, including quote and reservation, rendering with audio, FFmpeg assembly, settlement, worker takeover, and usage caps. A separate HTTP check against the built server used signed test sessions and local storage fixtures. The owner could stream a byte range and download the finished video. An anonymous request returned 401 and a different account received 404, both before storage was contacted. A signed synthetic Stripe Checkout event granted credits once across two webhook deliveries.
+the launch-readiness branch passed 30 tests, including quote and reservation, rendering with audio, FFmpeg assembly, settlement, worker takeover, and usage caps. A separate HTTP check against the built server used signed test sessions and local storage fixtures. The owner could stream a byte range and download the finished video. An anonymous request returned 401 and a different account received 404, both before storage was contacted. A signed synthetic Stripe Checkout event granted credits once across two webhook deliveries.
+
+Apply migration `0006_release_limits` before rolling out render admission and subscription checkout changes. Jobs that cannot claim a render slot stay queued. Every clip, narration, and music submission reserves its estimated cost against the shared daily budget, including retries. A rejected render refunds the app credit reservation. Keep provider billing controls in place because the app budget uses estimates.
 
 Draft script and brainstorm share a limit of 10 provider requests per member per UTC day and 100 per deployment using the same database. A request counts once it reaches the provider-call boundary, including provider errors. Deploy migration `0005_ideation_usage` first so these endpoints can reserve capacity.
 
@@ -171,7 +177,7 @@ Use a staging deployment with its own database and private storage. Apply pendin
 3. Complete Stripe test-mode Checkout and verify webhook delivery and credit fulfillment as described above.
 4. Verify the Gemini account tier and review consent and pricing before the first paid render. Keep one render worker until a second instance has recovered an interrupted staging job using shared storage and settled credits exactly once. An accepted provider request can be submitted again after a crash if its interaction ID was never saved.
 
-The local checks used disposable services. Provider credentials and behavior, staging checkout, and recovery across staging instances still need verification. Build and start the production image on the target runner. The independent Docker build could not finish within the test workspace’s disk limit.
+The local checks used disposable services. Provider credentials and behavior, staging checkout, and recovery across staging instances still need verification. GitHub Actions builds and boots the production image with disposable MySQL and checks readiness. Repeat the startup check on the target runner.
 
 The dark-first workspace includes a Brief → Storyboard → Cost Review → Render → Export cue. Failed renders keep the storyboard intact and offer a fresh retry cost review, never automatic new generation. The protected quote returns the authenticated credit balance alongside the reservation and estimated provider charge; confirmation stays disabled during refresh, on errors, and for insufficient credit/access. Active render progress and completed downloads remain visible even if the remaining balance cannot fund another render. The export kit is manual MP4/caption/SRT/metadata handoff, not direct posting.
 

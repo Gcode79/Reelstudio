@@ -1,4 +1,4 @@
-import { index, int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { index, int, json, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
 
 /** Core user table backing the platform OAuth flow. */
 export const users = mysqlTable("users", {
@@ -26,6 +26,17 @@ export const billingAccounts = mysqlTable("billing_accounts", {
   stripeSubscriptionId: varchar("stripeSubscriptionId", { length: 191 }).unique(),
   subscriptionStatus: varchar("subscriptionStatus", { length: 32 }).default("free").notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const subscriptionCheckouts = mysqlTable("subscription_checkouts", {
+  userId: int("userId").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  attemptId: varchar("attemptId", { length: 36 }).notNull(),
+  plan: mysqlEnum("plan", ["creator", "pro", "studio"]).notNull(),
+  origin: varchar("origin", { length: 512 }).notNull(),
+  // Persist the exact Stripe request so a retry can reuse its idempotency key.
+  payload: json("payload").$type<import("stripe").Stripe.Checkout.SessionCreateParams>().notNull(),
+  sessionId: varchar("sessionId", { length: 191 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
 
 export const creditWallets = mysqlTable("credit_wallets", {
@@ -173,4 +184,11 @@ export const ideationUsage = mysqlTable("ideation_usage", {
   scope: int("scope").primaryKey(),
   day: int("day").notNull(),
   requests: int("requests").notNull(),
+});
+
+// The singleton row serializes render claims and provider budget reservations.
+export const renderLimits = mysqlTable("render_limits", {
+  id: int("id").primaryKey(),
+  utcDay: int("utcDay").notNull().default(0),
+  estimatedCents: int("estimatedCents").notNull().default(0),
 });

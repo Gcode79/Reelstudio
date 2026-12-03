@@ -7,12 +7,14 @@ import { eq, sql } from "drizzle-orm";
 import { VISUAL_STYLES } from "@shared/billing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  creditTransactions, creditWallets, generationJobs, generationSegments,
-  ideationUsage, users, videoProjects, videoShots,
+  billingPayments, creditTransactions, creditWallets, generationJobs, generationSegments,
+  ideationUsage, renderLimits, subscriptionCheckouts, users, videoProjects, videoShots,
 } from "../drizzle/schema";
 import type { TrpcContext } from "./_core/context";
+import { billingRouter } from "./billing";
 import { getDb } from "./db";
 import { reserveIdeationRequest } from "./ideationQuota";
+import { reserveRenderSpend } from "./renderLimits";
 import { renderingRouter } from "./rendering";
 
 const provider = vi.hoisted(() => ({
@@ -22,7 +24,18 @@ const provider = vi.hoisted(() => ({
   interaction: vi.fn(),
   store: vi.fn(),
   assets: new Map<string, string>(),
+  checkoutCreate: vi.fn(),
+  checkoutRetrieve: vi.fn(),
 }));
+vi.mock("stripe", async importOriginal => {
+  const { default: Stripe } = await importOriginal<typeof import("stripe")>();
+  return {
+    default: class {
+      static errors = Stripe.errors;
+      checkout = { sessions: { create: provider.checkoutCreate, retrieve: provider.checkoutRetrieve } };
+    },
+  };
+});
 vi.mock("./geminiVideo", async importOriginal => ({
   ...await importOriginal<typeof import("./geminiVideo")>(),
   createGeminiVideo: provider.video,
@@ -55,6 +68,7 @@ describe.skipIf(!testUrl)("render worker with disposable MySQL, fake provider an
       throw new Error("Use a migrated, disposable loopback MySQL database named reelstudio_test.");
     }
     vi.stubEnv("DATABASE_URL", testUrl!);
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_fixture");
     db = (await getDb())!;
     scratch = await mkdtemp(join(tmpdir(), "reelstudio-integration-"));
     const videoPath = join(scratch, "provider.mp4");
@@ -66,8 +80,11 @@ describe.skipIf(!testUrl)("render worker with disposable MySQL, fake provider an
     audio = await readFile(audioPath, "base64");
   }, 15_000);
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    vi.stubEnv("RENDER_MAX_CONCURRENT_JOBS", "1");
+    vi.stubEnv("RENDER_DAILY_BUDGET_CENTS", "2500");
+    await db.update(renderLimits).set({ utcDay: 0, estimatedCents: 0 }).where(eq(renderLimits.id, 1));
     provider.assets.clear();
     provider.video.mockResolvedValue({ id: "fake-video" });
     provider.speech.mockResolvedValue({ id: "fake-voice" });
@@ -107,7 +124,7 @@ describe.skipIf(!testUrl)("render worker with disposable MySQL, fake provider an
     });
     const caller = renderingRouter.createCaller({ user, req: {}, res: {} } as TrpcContext);
     const quote = await caller.quote({ projectId });
-    return { caller, projectId, userId, quote };
+    return { caller, projectId, userId, user, quote };
   }
 
   async function start({ caller, projectId, quote }: Awaited<ReturnType<typeof fixture>>) {
@@ -206,6 +223,130 @@ describe.skipIf(!testUrl)("render worker with disposable MySQL, fake provider an
     const ledger = await db.select().from(creditTransactions).where(eq(creditTransactions.userId, setup.userId));
     expect(ledger.some(row => row.sourceKey.endsWith(":failed-refund"))).toBe(false);
   }, 25_000);
+
+  it("limits simultaneous render claims and starts the queued job after a slot opens", async () => {
+    const first = await fixture();
+    const second = await fixture();
+    let releaseProvider!: () => void;
+    const held = new Promise<void>(resolve => { releaseProvider = resolve; });
+    provider.video.mockImplementationOnce(async () => {
+      await held;
+      return { id: "fake-video" };
+    });
+    const firstStart = await start(first);
+    await vi.waitFor(() => expect(provider.video).toHaveBeenCalledTimes(1));
+    const secondStart = await start(second);
+    try {
+      await second.caller.advance({ jobId: secondStart.jobId });
+      expect(await getJob(secondStart.jobId)).toMatchObject({ status: "queued", workerLockToken: null });
+    } finally {
+      releaseProvider();
+    }
+    await vi.waitFor(async () => {
+      expect((await getJob(firstStart.jobId)).status).toBe("completed");
+      await second.caller.advance({ jobId: secondStart.jobId });
+      expect((await getJob(secondStart.jobId)).status).toBe("completed");
+    }, { timeout: 20_000, interval: 100 });
+    expect(provider.video).toHaveBeenCalledTimes(2);
+  }, 25_000);
+
+  it("charges concurrent submissions to one daily estimate and blocks before calling the provider", async () => {
+    vi.stubEnv("RENDER_DAILY_BUDGET_CENTS", "102");
+    const reservations = await Promise.allSettled([reserveRenderSpend(0.51), reserveRenderSpend(0.51), reserveRenderSpend(0.51)]);
+    expect(reservations.map(result => result.status).sort()).toEqual(["fulfilled", "fulfilled", "rejected"]);
+    const [limits] = await db.select().from(renderLimits).where(eq(renderLimits.id, 1));
+    expect(limits.estimatedCents).toBe(102);
+
+    const setup = await fixture();
+    const { jobId } = await start(setup);
+    await vi.waitFor(async () => {
+      expect(await getJob(jobId)).toMatchObject({
+        status: "failed",
+        errorMessage: "The daily render budget has been reached. Try again after midnight UTC.",
+      });
+    });
+    expect(provider.video).not.toHaveBeenCalled();
+    const [wallet] = await db.select().from(creditWallets).where(eq(creditWallets.userId, setup.userId));
+    expect(wallet.balance).toBe(setup.quote.availableCredits);
+  });
+
+  const checkoutOrigin = "https://reelstudio.example";
+  const subscriptionRequest = { productType: "subscription" as const, productKey: "creator", origin: checkoutOrigin };
+
+  async function subscriptionFixture() {
+    const { user, userId } = await fixture();
+    const caller = billingRouter.createCaller({ user, req: { get: () => checkoutOrigin }, res: {} } as TrpcContext);
+    const sessions = new Map<string, { id: string; url: string; status: string; subscription?: { status: string } }>();
+    const attempts = new Map<string, string>();
+    provider.checkoutCreate.mockImplementation(async (_payload, options: { idempotencyKey: string }) => {
+      const known = attempts.get(options.idempotencyKey);
+      if (known) return sessions.get(known);
+      const id = `cs_fixture_${sessions.size + 1}`;
+      const session = { id, status: "open", url: `https://checkout.example/${id}` };
+      attempts.set(options.idempotencyKey, id);
+      sessions.set(id, session);
+      return session;
+    });
+    provider.checkoutRetrieve.mockImplementation(async (id: string) => {
+      const session = sessions.get(id);
+      if (!session) throw new Error("Unknown fake session");
+      return session;
+    });
+    return { caller, userId, sessions };
+  }
+
+  it("shares one idempotent subscription session across concurrent and repeated requests", async () => {
+    const { caller, userId, sessions } = await subscriptionFixture();
+    const [first, second] = await Promise.all([
+      caller.createCheckout(subscriptionRequest),
+      caller.createCheckout(subscriptionRequest),
+    ]);
+    expect(first).toEqual(second);
+    expect(sessions.size).toBe(1);
+    const providerKeys = provider.checkoutCreate.mock.calls.map(([, options]) => options.idempotencyKey);
+    expect(new Set(providerKeys).size).toBe(1);
+    await expect(caller.createCheckout({ ...subscriptionRequest, productKey: "pro" })).rejects.toMatchObject({ code: "CONFLICT" });
+    const orders = await db.select().from(billingPayments).where(eq(billingPayments.userId, userId));
+    expect(orders).toHaveLength(1);
+    sessions.get("cs_fixture_1")!.status = "expired";
+    const replacement = await caller.createCheckout({ ...subscriptionRequest, productKey: "pro" });
+    expect(replacement.url).toContain("cs_fixture_2");
+    sessions.get("cs_fixture_2")!.status = "complete";
+    sessions.get("cs_fixture_2")!.subscription = { status: "active" };
+    await expect(caller.createCheckout(subscriptionRequest)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(sessions.size).toBe(2);
+  });
+
+  it("reuses the frozen checkout request after an ambiguous Stripe response", async () => {
+    const { caller, userId, sessions } = await subscriptionFixture();
+    const create = provider.checkoutCreate.getMockImplementation()!;
+    provider.checkoutCreate.mockImplementationOnce(async (payload, options) => {
+      await create(payload, options);
+      throw new Error("Fixture lost the response after creating Checkout");
+    });
+    await expect(caller.createCheckout(subscriptionRequest)).rejects.toThrow("Fixture lost the response");
+    const [pending] = await db.select().from(subscriptionCheckouts).where(eq(subscriptionCheckouts.userId, userId));
+    expect(pending.sessionId).toBeNull();
+    const retried = await caller.createCheckout(subscriptionRequest);
+    expect(retried.url).toContain("cs_fixture_1");
+    expect(sessions.size).toBe(1);
+    expect(provider.checkoutCreate.mock.calls[0][0]).toEqual(provider.checkoutCreate.mock.calls[1][0]);
+    expect(provider.checkoutCreate.mock.calls[1][1]).toEqual({ idempotencyKey: pending.attemptId });
+  });
+
+  it("checks legacy pending subscription sessions before opening a new checkout", async () => {
+    const { caller, userId, sessions } = await subscriptionFixture();
+    sessions.set("cs_fixture_legacy", { id: "cs_fixture_legacy", status: "open", url: "https://checkout.example/legacy" });
+    await db.insert(billingPayments).values({
+      userId, checkoutSessionId: "cs_fixture_legacy", productKey: "creator", productName: "Creator", status: "pending",
+    });
+    await expect(caller.createCheckout(subscriptionRequest)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(provider.checkoutCreate).not.toHaveBeenCalled();
+    sessions.get("cs_fixture_legacy")!.status = "expired";
+    await expect(caller.createCheckout(subscriptionRequest)).resolves.toMatchObject({ url: expect.stringContaining("cs_fixture_2") });
+    const [legacy] = await db.select().from(billingPayments).where(eq(billingPayments.checkoutSessionId, "cs_fixture_legacy"));
+    expect(legacy.status).toBe("canceled");
+  });
 
   it("enforces member and shared ideation caps across concurrent reservations", async () => {
     const first = await fixture();

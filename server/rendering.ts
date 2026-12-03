@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
@@ -10,6 +10,9 @@ import {
   CREDIT_PACKS,
   FREE_TRIAL,
   GEMINI_MAX_ATTEMPTS_PER_SEGMENT,
+  GEMINI_TTS_USD_PER_SECOND,
+  GEMINI_VIDEO_USD_PER_SECOND,
+  LYRIA_SONG_USD_ESTIMATE,
   MAX_VIDEO_SECONDS,
   MUSIC_STYLES,
   NARRATION_VOICES,
@@ -34,6 +37,7 @@ import {
   videoShots,
 } from "../drizzle/schema";
 import { getDb } from "./db";
+import { lockRenderLimits, renderLimitConfig, reserveRenderSpend } from "./renderLimits";
 import { getGenerationAccess } from "./billing";
 import { protectedProcedure, router } from "./_core/trpc";
 import {
@@ -351,6 +355,7 @@ async function ensureAudio(jobId: number, token: string, kind: "narration" | "mu
     if (!project.narrationEnabled) return;
     if (job.narrationStatus === "completed") return;
     if (!job.narrationInteractionId) {
+      await reserveRenderSpend(job.requestedDurationSeconds * GEMINI_TTS_USD_PER_SECOND);
       await heartbeat(jobId, token);
       const interaction = await createGeminiSpeech(
         project.narrationScript ?? "",
@@ -374,6 +379,7 @@ async function ensureAudio(jobId: number, token: string, kind: "narration" | "mu
         "Instrumental only: no vocals, no lyrics, no spoken words. Start gently, build to a warm middle, then resolve cleanly for an editor fade-out.",
         customBrief ? `Creative direction: ${customBrief}` : "",
       ].filter(Boolean).join("\n");
+      await reserveRenderSpend(LYRIA_SONG_USD_ESTIMATE);
       await heartbeat(jobId, token);
       const interaction = await createGeminiMusic(prompt);
       await withWorkerClaim(jobId, token, async tx => {
@@ -457,6 +463,7 @@ async function processSegment(jobId: number, segmentId: number, token: string, m
       const prompt = segment.attemptCount > 0
         ? `${basePrompt}\n\nCreate a fresh replacement take. Preserve the same subject, style, and setting, but use different natural movement so this version can follow the first take.`
         : basePrompt;
+      await reserveRenderSpend(GEMINI_MAX_CLIP_SECONDS * GEMINI_VIDEO_USD_PER_SECOND);
       await heartbeat(jobId, token);
       const interaction = await createGeminiVideo(prompt);
       await updateSegment(jobId, token, segmentId, {
@@ -696,13 +703,25 @@ async function acquireAndRun(jobId: number) {
   if (activeWorkers.has(jobId)) return;
   const db = await requireDb();
   const token = randomUUID();
-  const result = await db.update(generationJobs).set({ workerLockToken: token, workerLeaseUntil: nextLease })
-    .where(and(
-      eq(generationJobs.id, jobId),
-      inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
-      expiredLease,
-    ));
-  if (result[0].affectedRows < 1) return;
+  const { maxConcurrentJobs } = renderLimitConfig();
+  const acquired = await db.transaction(async tx => {
+    await lockRenderLimits(tx);
+    const [{ active }] = await tx.select({ active: sql<number>`count(*)`.mapWith(Number) })
+      .from(generationJobs).where(and(
+        inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
+        isNotNull(generationJobs.workerLockToken),
+        sql`${generationJobs.workerLeaseUntil} > CURRENT_TIMESTAMP`,
+      ));
+    if (active >= maxConcurrentJobs) return false;
+    const [result] = await tx.update(generationJobs).set({ workerLockToken: token, workerLeaseUntil: nextLease })
+      .where(and(
+        eq(generationJobs.id, jobId),
+        inArray(generationJobs.status, [...RENDERABLE_JOB_STATES]),
+        expiredLease,
+      ));
+    return result.affectedRows === 1;
+  });
+  if (!acquired) return;
   void runWorker(jobId, token);
 }
 
