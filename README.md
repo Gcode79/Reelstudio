@@ -146,7 +146,7 @@ The **manual upload kit** adds a caption `.txt`, optional narration-derived `.sr
 
 Direct publishing remains deliberately disabled. The research-ranked path is YouTube first, Instagram Reels second, and TikTok only after its developer audit/approval requirements are satisfied. OAuth credentials, stable production callback domain, platform-specific approvals, and explicit confirmation immediately before every post are required before a connector can be enabled. Keep authenticated MP4 download and device-share fallback available; never imply that the manual upload kit posts automatically.
 
-## Validation and known launch requirements
+## Release verification
 
 Run the non-billable checks before shipping:
 
@@ -156,11 +156,22 @@ pnpm test
 pnpm build
 ```
 
-The database-backed regression suite uses fake Gemini and object-storage adapters and real MySQL and FFmpeg. Apply the checked-in migrations to a disposable loopback MySQL database named `reelstudio_test` and set `REELSTUDIO_TEST_DATABASE_URL` to its URL before running `pnpm test`. The suite covers quote and reservation, rendering with audio, assembly, settlement, worker takeover and usage caps.
+The database-backed regression suite uses fake Gemini and object storage with real MySQL and FFmpeg. Apply the checked-in migrations to a disposable loopback MySQL database named `reelstudio_test` and set `REELSTUDIO_TEST_DATABASE_URL` to its URL before running `pnpm test`. GitHub Actions runs this suite with disposable MySQL.
+
+The launch-readiness branch passed 25 tests, including quote and reservation, rendering with audio, FFmpeg assembly, settlement, worker takeover, and usage caps. A separate HTTP check against the built server used signed test sessions and local storage fixtures. The owner could stream a byte range and download the finished video. An anonymous request returned 401 and a different account received 404, both before storage was contacted. A signed synthetic Stripe Checkout event granted credits once across two webhook deliveries.
 
 Draft script and brainstorm share a limit of 10 provider requests per member per UTC day and 100 per deployment using the same database. A request counts once it reaches the provider-call boundary, including provider errors. Deploy migration `0005_ideation_usage` first so these endpoints can reserve capacity.
 
-In staging, confirm `/api/ready` returns 200 after migrations and server configuration. Sign in through the staging OAuth callback and verify session persistence and sign-out. Check a private storage object through the signed-in playback route, verify a different account is denied, and complete the Stripe test-mode checks above. Verify the Gemini account tier and review consent and pricing before the first paid render. Keep a single render-worker instance until staging recovery is verified with shared storage. A provider request accepted immediately before a worker stops can be submitted again if its interaction ID was never saved.
+### Staging checks before routing traffic
+
+Use a staging deployment with its own database and private storage. Apply pending migrations to the verified target and confirm `/api/ready` returns 200.
+
+1. Sign in through the staging OAuth callback, confirm the session persists after reload, and sign out.
+2. With a private staging fixture, verify an owner can play and download the video and a second account is denied.
+3. Complete Stripe test-mode Checkout and verify webhook delivery and credit fulfillment as described above.
+4. Verify the Gemini account tier and review consent and pricing before the first paid render. Keep one render worker until a second instance has recovered an interrupted staging job using shared storage and settled credits exactly once. An accepted provider request can be submitted again after a crash if its interaction ID was never saved.
+
+The local checks used disposable services. Provider credentials and behavior, staging checkout, and recovery across staging instances still need verification. Build and start the production image on the target runner. The independent Docker build could not finish within the test workspace’s disk limit.
 
 The dark-first workspace includes a Brief → Storyboard → Cost Review → Render → Export cue. Failed renders keep the storyboard intact and offer a fresh retry cost review, never automatic new generation. The protected quote returns the authenticated credit balance alongside the reservation and estimated provider charge; confirmation stays disabled during refresh, on errors, and for insufficient credit/access. Active render progress and completed downloads remain visible even if the remaining balance cannot fund another render. The export kit is manual MP4/caption/SRT/metadata handoff, not direct posting.
 
