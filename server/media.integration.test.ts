@@ -14,7 +14,7 @@ describe.skipIf(!hasFfmpeg)("FFmpeg short assembly", () => {
     await Promise.all(scratchFolders.map(folder => rm(folder, { recursive: true, force: true })));
   });
 
-  it("splits an intra-clip scene boundary, crossfades, burns script captions, and mixes voice/music", async () => {
+  it("splits intra-clip scene boundaries, chains crossfades, burns captions, and mixes audio", async () => {
     const folder = await mkdtemp(join(tmpdir(), "reelcraft-media-test-"));
     scratchFolders.push(folder);
     const providerClip = join(folder, "single-provider-clip.mp4");
@@ -35,7 +35,8 @@ describe.skipIf(!hasFfmpeg)("FFmpeg short assembly", () => {
       clipDurationsSeconds: [10],
       clipSceneParts: [[
         { shotId: 10, segmentOffsetSeconds: 0, globalStartSeconds: 0, durationSeconds: 6 },
-        { shotId: 11, segmentOffsetSeconds: 6, globalStartSeconds: 6, durationSeconds: 4 },
+        { shotId: 11, segmentOffsetSeconds: 6, globalStartSeconds: 6, durationSeconds: 2 },
+        { shotId: 12, segmentOffsetSeconds: 8, globalStartSeconds: 8, durationSeconds: 2 },
       ]],
       outputPath,
       targetDurationSeconds: 10,

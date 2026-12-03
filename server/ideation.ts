@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { VIRAL_FORMATS } from "@shared/viralFormats";
 import { protectedProcedure, router } from "./_core/trpc";
+import { reserveIdeationRequest } from "./ideationQuota";
 
 const platformSchema = z.enum(["TikTok", "Instagram Reels", "YouTube Shorts"]);
 const inputSchema = z.object({
@@ -66,6 +67,7 @@ export const ideationRouter = router({
       throw new TRPCError({ code: "FORBIDDEN", message: `Your current access is limited to ${access.maxDurationSeconds}-second videos.` });
     }
     const maximumWords = Math.floor(input.targetDurationSeconds * billing.SCRIPT_WORDS_PER_MINUTE / 60);
+    await reserveIdeationRequest(ctx.user.id);
     const response = await createGeminiText([
       "Write a natural spoken narration script for a vertical short-form video.",
       `Target approximately ${input.targetDurationSeconds} seconds at ${billing.SCRIPT_WORDS_PER_MINUTE} words per minute; keep it to ${maximumWords} words or fewer.`,
@@ -80,7 +82,7 @@ export const ideationRouter = router({
     }
     return { script, wordCount: script.split(/\s+/).filter(Boolean).length, durationSeconds };
   }),
-  brainstorm: protectedProcedure.input(inputSchema).output(responseSchema).mutation(async ({ input }) => {
+  brainstorm: protectedProcedure.input(inputSchema).output(responseSchema).mutation(async ({ ctx, input }) => {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Brainstorming is not configured: the server is missing GEMINI_API_KEY." });
     const styles = input.availableStyles?.length ? input.availableStyles : ["cinematic", "stop-motion", "illustrated", "documentary"];
@@ -96,6 +98,7 @@ export const ideationRouter = router({
       `Allowed visual styles: ${JSON.stringify(styles)}`,
       `Documented format patterns: ${JSON.stringify(catalog)}`,
     ].join("\n");
+    await reserveIdeationRequest(ctx.user.id);
     let response: Response;
     try {
       response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {

@@ -167,3 +167,10 @@ export const generationSegments = mysqlTable("generation_segments", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, table => ({ jobPositionIdx: index("generation_segments_job_position_idx").on(table.jobId, table.position) }));
+
+// Scope 0 is the shared provider budget. Positive scopes are member IDs.
+export const ideationUsage = mysqlTable("ideation_usage", {
+  scope: int("scope").primaryKey(),
+  day: int("day").notNull(),
+  requests: int("requests").notNull(),
+});

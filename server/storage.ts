@@ -42,6 +42,7 @@ export async function storagePut(
 
   const presignResp = await fetch(presignUrl, {
     headers: { Authorization: `Bearer ${forgeKey}` },
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!presignResp.ok) {
@@ -60,6 +61,7 @@ export async function storagePut(
 
   const uploadResp = await fetch(s3Url, {
     method: "PUT",
+    signal: AbortSignal.timeout(120_000),
     headers: { "Content-Type": contentType },
     body: blob,
   });
@@ -85,6 +87,7 @@ export async function storageGetSignedUrl(relKey: string): Promise<string> {
 
   const resp = await fetch(getUrl, {
     headers: { Authorization: `Bearer ${forgeKey}` },
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!resp.ok) {
